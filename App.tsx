@@ -197,8 +197,13 @@ const App: React.FC = () => {
       if (idx >= 0) { const next = [...prev]; next[idx] = trimmed; return next; }
       return [...prev, trimmed];
     });
-    fbSaveCreator(trimmed);
     setCreatorForm(null);
+    const savedToFirestore = await fbSaveCreator(trimmed);
+    if (!savedToFirestore) {
+      alert(isFirebaseConfigured()
+        ? `"${trimmed.name}" 저장이 Firestore에 반영되지 않았어요. 이 브라우저에만 임시 저장했고, 다음에 접속할 때 다시 시도합니다. (System Log에서 원인을 확인할 수 있어요)`
+        : `Firebase 설정(VITE_FIREBASE_*)이 없어 "${trimmed.name}"을(를) 이 브라우저에만 저장했어요.`);
+    }
   };
 
   // ── System Log 상태 ──────────────────────────────────────────────────────────

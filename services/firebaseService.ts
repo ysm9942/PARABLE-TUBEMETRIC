@@ -156,35 +156,77 @@ function lsSaveCreators(list: Creator[]) {
   localStorage.setItem(LS_CREATORS, JSON.stringify(list));
 }
 
-/** Creator를 저장(추가/수정)합니다. */
-export async function saveCreator(creator: Creator): Promise<void> {
-  const store = getDb();
-  if (store) {
-    try {
-      await setDoc(doc(store, CREATOR_COLLECTION, creator.id), {
-        ...creator,
-        updatedAt: serverTimestamp(),
-      });
-      return;
-    } catch { /* fallback */ }
-  }
-  // localStorage fallback
+/** Firestore는 값이 undefined인 필드를 거부하므로 저장 전에 제거합니다. */
+function stripUndefined<T extends object>(obj: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(obj).filter(([, v]) => v !== undefined),
+  ) as Partial<T>;
+}
+
+function lsUpsertCreator(creator: Creator) {
   const list = lsLoadCreators();
   const idx  = list.findIndex(c => c.id === creator.id);
   if (idx >= 0) list[idx] = creator; else list.push(creator);
   lsSaveCreators(list);
 }
 
+function lsRemoveCreator(id: string) {
+  lsSaveCreators(lsLoadCreators().filter(c => c.id !== id));
+}
+
+/**
+ * Creator를 저장(추가/수정)합니다.
+ * Firestore 저장에 성공하면 true, 실패해서 localStorage에만 저장했으면 false를 반환합니다.
+ */
+export async function saveCreator(creator: Creator): Promise<boolean> {
+  const store = getDb();
+  if (store) {
+    try {
+      await setDoc(doc(store, CREATOR_COLLECTION, creator.id), {
+        ...stripUndefined(creator),
+        updatedAt: serverTimestamp(),
+      });
+      // 이전에 실패해서 로컬에만 남아 있던 사본은 정리
+      lsRemoveCreator(creator.id);
+      return true;
+    } catch (e) {
+      console.error('[Creator] Firestore 저장 실패 — localStorage에 임시 저장합니다', e);
+      addSystemLog('error', 'error', `Creator Firestore 저장 실패: ${creator.name}`, {
+        creatorId: creator.id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+  // localStorage fallback
+  lsUpsertCreator(creator);
+  return false;
+}
+
 /** Creator를 삭제합니다. */
 export async function deleteCreatorById(id: string): Promise<void> {
+  // 로컬 사본은 항상 제거 (다음 동기화 때 되살아나지 않도록)
+  lsRemoveCreator(id);
   const store = getDb();
   if (store) {
     try {
       await deleteDoc(doc(store, CREATOR_COLLECTION, id));
-      return;
-    } catch { /* fallback */ }
+    } catch (e) {
+      console.error('[Creator] Firestore 삭제 실패', e);
+      addSystemLog('error', 'error', 'Creator Firestore 삭제 실패', {
+        creatorId: id,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
   }
-  lsSaveCreators(lsLoadCreators().filter(c => c.id !== id));
+}
+
+/**
+ * Firestore 저장에 실패해 localStorage에만 남아 있는 Creator를 Firestore로 다시 올립니다.
+ * 성공한 항목은 saveCreator 안에서 localStorage에서 제거됩니다.
+ */
+async function syncPendingCreators(remoteIds: Set<string>) {
+  const pending = lsLoadCreators().filter(c => !remoteIds.has(c.id));
+  for (const c of pending) await saveCreator(c);
 }
 
 /** Creator 목록을 실시간 구독합니다. */
@@ -198,10 +240,23 @@ export function subscribeCreators(
       collection(store, CREATOR_COLLECTION),
       orderBy('name'),
     );
+    let synced = false;
     return onSnapshot(q, snap => {
-      onData(snap.docs.map(d => ({ ...d.data() as Creator, id: d.id })));
-    }, () => {
+      const remote = snap.docs.map(d => ({ ...d.data() as Creator, id: d.id }));
+      const remoteIds = new Set(remote.map(c => c.id));
+      // 아직 Firestore에 반영되지 않은 로컬 항목도 함께 보여줌
+      const pending = lsLoadCreators().filter(c => !remoteIds.has(c.id));
+      onData([...remote, ...pending]);
+      if (!synced && pending.length > 0) {
+        synced = true;
+        syncPendingCreators(remoteIds);
+      }
+    }, (e) => {
       // Firestore 권한 오류 등 → fallback
+      console.error('[Creator] Firestore 구독 실패 — localStorage 목록을 표시합니다', e);
+      addSystemLog('error', 'connection', 'Creator Firestore 구독 실패', {
+        error: e instanceof Error ? e.message : String(e),
+      });
       onData(lsLoadCreators());
     });
   }
