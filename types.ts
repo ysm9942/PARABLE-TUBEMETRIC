@@ -8,7 +8,10 @@ export interface Creator {
   tiktokUsername?: string;      // @ 없는 username
   memo?: string;
   thumbnailUrl?: string;        // YouTube 첫 번째 채널 썸네일 (자동 수집)
+  affiliation?: CreatorAffiliation; // 소속 구분 (패러블 / 외부). 없으면 미분류
 }
+
+export type CreatorAffiliation = 'parable' | 'external';
 
 export interface CommentInfo {
   author: string;
