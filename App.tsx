@@ -66,7 +66,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getChannelInfo, fetchChannelStats, fetchVideosByIds, AnalysisPeriod, analyzeAdVideos } from './services/youtubeService';
-import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator } from './types';
+import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator, CreatorAffiliation } from './types';
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
@@ -135,6 +135,8 @@ const App: React.FC = () => {
   // 폼 내 배열 필드용 draft
   const [creatorYtDraft,   setCreatorYtDraft]   = useState('');
   const [creatorLiveDraft, setCreatorLiveDraft] = useState('');
+  // Creator 탭 소속 필터 (전체 / 패러블 / 외부 / 미분류)
+  const [creatorAffFilter, setCreatorAffFilter] = useState<'all' | CreatorAffiliation | 'none'>('all');
 
   // Firebase 실시간 구독
   useEffect(() => {
@@ -179,6 +181,7 @@ const App: React.FC = () => {
       tiktokUsername:    c.tiktokUsername    ? parseTkUsername(c.tiktokUsername)    || undefined : undefined,
       memo:              (c.memo ?? '').trim() || undefined,
       thumbnailUrl:      c.thumbnailUrl || undefined,
+      affiliation:       c.affiliation || undefined,
     };
     if (!trimmed.name) return;
     // YouTube 첫 번째 채널 썸네일 자동 수집 (API 키 없으면 스킵)
@@ -1324,6 +1327,30 @@ const App: React.FC = () => {
                     className="flex-1 bg-[#f8f8fd] border border-[#e0e1ef] rounded-lg px-3 py-2 text-[13px] text-[#1a1a2e] placeholder:text-[#b0b0c8] focus:outline-none focus:border-orange-400 transition-colors font-mono"
                   />
                   <button type="button" onClick={() => { if (creatorLiveDraft.trim()) { setCreatorForm(p => ({ ...p!, liveMetricsIds: [...(p!.liveMetricsIds ?? []), creatorLiveDraft.trim()] })); setCreatorLiveDraft(''); }}} className="px-3 py-2 bg-orange-100 hover:bg-orange-200 text-orange-700 rounded-lg text-xs font-medium transition-all"><Plus size={13} /></button>
+                </div>
+              </div>
+
+              {/* 소속 구분 */}
+              <div>
+                <label className="block text-[11px] font-semibold text-[#5a5a7a] mb-1.5">소속</label>
+                <div className="flex gap-1.5">
+                  {([['parable', '패러블'], ['external', '외부']] as [CreatorAffiliation, string][]).map(([v, label]) => {
+                    const on = creatorForm.affiliation === v;
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => setCreatorForm(p => ({ ...p!, affiliation: on ? undefined : v }))}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                          on
+                            ? (v === 'parable' ? 'bg-violet-600 border-violet-600 text-white' : 'bg-slate-600 border-slate-600 text-white')
+                            : 'bg-[#f8f8fd] border-[#e0e1ef] text-[#5a5a7a] hover:border-violet-300'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -4368,6 +4395,38 @@ const App: React.FC = () => {
                 </button>
               </div>
 
+              {/* 소속 필터 (패러블 / 외부) */}
+              {creators.length > 0 && (() => {
+                const cnt = {
+                  all:      creators.length,
+                  parable:  creators.filter(c => c.affiliation === 'parable').length,
+                  external: creators.filter(c => c.affiliation === 'external').length,
+                  none:     creators.filter(c => !c.affiliation).length,
+                };
+                const opts: ['all' | CreatorAffiliation | 'none', string][] = [
+                  ['all', '전체'], ['parable', '패러블'], ['external', '외부'], ['none', '미분류'],
+                ];
+                return (
+                  <div className="flex items-center gap-1.5">
+                    {opts.map(([v, label]) => {
+                      const on = creatorAffFilter === v;
+                      return (
+                        <button
+                          key={v}
+                          onClick={() => setCreatorAffFilter(v)}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-all ${
+                            on ? 'bg-violet-600 border-violet-600 text-white' : 'bg-white border-[#e0e1ef] text-[#5a5a7a] hover:border-violet-300'
+                          }`}
+                        >
+                          {label}
+                          <span className={`text-[10px] font-bold ${on ? 'text-violet-100' : 'text-[#a0a0b8]'}`}>{cnt[v]}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
               {/* 크리에이터 카드 그리드 */}
               {creators.length === 0 ? (
                 <div className="bg-white border border-[#e4e5f0] rounded-2xl py-20 flex flex-col items-center gap-3">
@@ -4382,7 +4441,10 @@ const App: React.FC = () => {
                 </div>
               ) : (
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-3">
-                  {creators.map(c => (
+                  {creators
+                    .filter(c => creatorAffFilter === 'all'
+                      || (creatorAffFilter === 'none' ? !c.affiliation : c.affiliation === creatorAffFilter))
+                    .map(c => (
                     <div key={c.id} className="group relative bg-white border border-[#e4e5f0] rounded-xl p-3 flex flex-col items-center gap-2 hover:border-violet-300 hover:shadow-sm transition-all">
                       {/* 썸네일 */}
                       {c.thumbnailUrl ? (
@@ -4394,6 +4456,14 @@ const App: React.FC = () => {
                       )}
                       {/* 이름 */}
                       <span className="text-[11px] font-semibold text-[#1a1a2e] text-center line-clamp-2 leading-tight w-full">{c.name}</span>
+                      {/* 소속 배지 */}
+                      {c.affiliation && (
+                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold leading-none ${
+                          c.affiliation === 'parable' ? 'bg-violet-100 text-violet-700' : 'bg-slate-100 text-slate-600'
+                        }`}>
+                          {c.affiliation === 'parable' ? '패러블' : '외부'}
+                        </span>
+                      )}
                       {/* 편집·삭제 버튼 (hover 시 노출) */}
                       <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex gap-0.5">
                         <button
