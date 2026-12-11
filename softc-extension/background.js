@@ -333,6 +333,109 @@ async function crawlStreams(payload, progress) {
   }
 }
 
+// ── 관계도(overlap) ───────────────────────────────────────────────────────────
+// softc_server.py 의 _parse_overlap_html 과 같은 규칙으로 렌더링된 DOM 을 파싱한다.
+function parseOverlapPage(creatorId, platform) {
+  const PLAT_NORM = { naverchzzk: 'chzzk', afreeca: 'soop' };
+  const soopLogo = (cid) => { const low = String(cid || '').toLowerCase(); return low ? `https://stimg.sooplive.com/LOGO/${low.slice(0, 2)}/${low}/${low}.jpg` : ''; };
+  const nodes = [];
+  const links = [];
+  const seen = new Set();
+  let centerLabel = creatorId;
+  let centerImage = platform === 'soop' ? soopLogo(creatorId) : '';
+  for (const g of document.querySelectorAll('g[data-node-id]')) {
+    const did = (g.getAttribute('data-node-id') || '').split(',')[0].trim();
+    if (did && did === creatorId) {
+      const img = g.querySelector('image');
+      const href = img && (img.getAttribute('href') || img.getAttribute('xlink:href'));
+      if (href) centerImage = href;
+      const txt = g.querySelector('text');
+      if (txt && txt.textContent.trim()) centerLabel = txt.textContent.trim();
+      break;
+    }
+  }
+  nodes.push({ id: creatorId, label: centerLabel, platform, image: centerImage, value: 0, isCenter: true, thisPct: null, otherPct: null, lift: null, strength: null });
+  seen.add(creatorId);
+  for (const a of document.querySelectorAll("a[href*='/overlap']")) {
+    const m = (a.getAttribute('href') || '').match(/\/channel\/([^/]+)\/([^/?#]+)\/overlap/);
+    if (!m) continue;
+    const plat = PLAT_NORM[m[1]] || m[1];
+    const cid = decodeURIComponent(m[2]);
+    if (!cid || cid === creatorId || seen.has(cid)) continue;
+    const btn = a.querySelector('button');
+    if (!btn) continue;
+    const nameEl = btn.querySelector('span.truncate');
+    const imgEl = btn.querySelector('img');
+    const nums = [];
+    for (const sp of btn.querySelectorAll('span.mono-font')) {
+      const v = parseFloat((sp.textContent || '').trim().replace(/,/g, ''));
+      if (!isNaN(v)) nums.push(v);
+    }
+    const mt = (nums.length >= 4 ? nums.slice(-4) : nums).concat([null, null, null, null]).slice(0, 4);
+    const [thisPct, otherPct, lift, strength] = mt;
+    const val = strength != null ? Number(strength) : 0;
+    seen.add(cid);
+    nodes.push({ id: cid, label: nameEl ? nameEl.textContent.trim() : cid, platform: plat, image: (imgEl && imgEl.getAttribute('src')) || (plat === 'soop' ? soopLogo(cid) : ''), value: val, isCenter: false, thisPct, otherPct, lift, strength });
+    links.push({ source: creatorId, target: cid, weight: val });
+  }
+  return { nodes, links, ready: document.querySelectorAll("a[href*='/overlap'] button").length };
+}
+
+async function crawlOverlap(payload, progress) {
+  const platform = (payload.platform || 'soop').toLowerCase();
+  const creatorId = String(payload.creatorId || '').trim();
+  const period = payload.period === 'week' ? 'week' : 'month';
+  const periodStart = payload.periodStart || '';
+  if (!creatorId) throw new Error('채널 ID가 필요합니다.');
+  const url = `${BASE}/channel/${PLAT_PATH[platform] || platform}/${encodeURIComponent(creatorId)}/overlap?period=${encodeURIComponent(period)}&periodStart=${encodeURIComponent(periodStart)}`;
+  let tabId = null;
+  try {
+    const r = await Guard.runTargets({
+      platform: 'softc',
+      jobName: '관계도',
+      targets: [{ platform, creatorId }],
+      force: !!payload.force,
+      progress,
+      keyOf: () => `overlap:${platform}:${creatorId}:${period}:${periodStart}`,
+      failResult: (_, msg) => ({ status: 'error', error: msg, nodes: [], links: [] }),
+      worker: async () => {
+        tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
+        progress({ stage: 'open', message: `${creatorId} 관계도 페이지 여는 중` });
+        await Guard.throttle('softc');
+        await chrome.tabs.update(tabId, { url });
+        await waitTabComplete(tabId);
+        const expectedPath = new URL(url).pathname;
+        const start = Date.now();
+        let surfaced = false;
+        let graph = null;
+        while (Date.now() - start < 60000) {
+          let probe = null;
+          try { probe = await run(tabId, pageProbe); } catch (_) {}
+          if (probe && probe.rateLimited) throw new Guard.BlockedError('softc', '요청 과다(429) 응답');
+          if (probe && probe.forbidden) throw new Guard.BlockedError('softc', '접근 거부(403) 응답');
+          if (probe && probe.challenge) {
+            progress({ stage: 'challenge', message: 'Vercel 보안 검문소 통과 대기 중...' });
+            if (!surfaced && Date.now() - start > 15000) { surfaced = true; await chrome.tabs.update(tabId, { active: true }).catch(() => {}); }
+          } else if (probe && probe.path === expectedPath) {
+            graph = await run(tabId, parseOverlapPage, [creatorId, platform]).catch(() => null);
+            if (graph && graph.ready > 0) break;
+          }
+          await sleep(1000);
+        }
+        if (!graph) throw new Guard.BlockedError('softc', '보안 검문소 통과 실패');
+        await sleep(1200);
+        graph = (await run(tabId, parseOverlapPage, [creatorId, platform]).catch(() => null)) || graph;
+        const others = graph.nodes.filter((n) => !n.isCenter);
+        return { platform, creatorId, period, periodStart, url, nodes: graph.nodes, links: graph.links, status: others.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString() };
+      },
+    });
+    const res = r.results[0] || { status: 'error', error: '결과 없음', nodes: [], links: [] };
+    return { ...res, platform, creatorId, period, periodStart, url, notice: r.notice };
+  } finally {
+    if (tabId) chrome.tabs.remove(tabId).catch(() => {});
+  }
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'softc-job') return;
   let alive = true;
@@ -350,6 +453,8 @@ chrome.runtime.onConnect.addListener((port) => {
       } else if (msg.action === 'guardReset') {
         await Guard.reset((msg.payload || {}).platform);
         send({ type: 'result', data: await Guard.status() });
+      } else if (msg.action === 'crawlOverlap') {
+        send({ type: 'result', data: await crawlOverlap(msg.payload || {}, progress) });
       } else if (msg.action === 'crawlStreams') {
         send({ type: 'result', data: await crawlStreams(msg.payload || {}, progress) });
       } else if (social[msg.action]) {

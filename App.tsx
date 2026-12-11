@@ -63,13 +63,14 @@ import {
   ZoomOut,
   Maximize2,
   ArrowUpDown,
+  Globe,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { getChannelInfo, fetchChannelStats, fetchVideosByIds, AnalysisPeriod, analyzeAdVideos } from './services/youtubeService';
 import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator, CreatorAffiliation } from './types';
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
-import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, getGuardStatus, resetGuard, GuardStatus, GuardPlatform, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
+import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, extVersionAtLeast, fetchOverlapViaExtension, getGuardStatus, resetGuard, GuardStatus, GuardPlatform, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
 import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators, subscribeCreatorStats, CreatorStat, normalizeCreator } from './services/firebaseService';
 
@@ -294,8 +295,6 @@ const App: React.FC = () => {
   useEffect(() => {
     const agents: string[] = [];
     Promise.all([
-      checkLocalAgent().then(ok => { setLocalAgentRunning(ok); if (ok) agents.push('tubemetric-agent:8001'); }),
-      checkSoftcAgent().then(ok => { setSoftcLocalRunning(ok); if (ok) agents.push('softc-scraper:8002'); }),
       checkSoftcExtension().then(v => v ? setSoftcExtVersion(v) : setTimeout(() => checkSoftcExtension().then(setSoftcExtVersion), 1500)),
     ]);
   }, []);
@@ -306,7 +305,7 @@ const App: React.FC = () => {
 
   // Consolidated Analysis Period
   const [useDateFilter, setUseDateFilter] = useState<boolean>(false);
-  const [period, setPeriod] = useState<AnalysisPeriod>('all');
+  const [period, setPeriod] = useState<AnalysisPeriod>('1y');
 
   // Individual Collection Targets
   const [useShorts, setUseShorts] = useState<boolean>(true);
@@ -474,6 +473,7 @@ const App: React.FC = () => {
     if (p === '7d') start.setDate(end.getDate() - 7);
     else if (p === '30d') start.setDate(end.getDate() - 30);
     else if (p === '90d') start.setDate(end.getDate() - 90);
+    else if (p === '1y') start.setDate(end.getDate() - 365);
     else if (p === 'all') start = new Date('2005-01-01');
     return [start.toISOString().split('T')[0], end.toISOString().split('T')[0]];
   };
@@ -959,15 +959,9 @@ const App: React.FC = () => {
       return;
     }
 
-    // 사용 가능한 수집 엔진을 우선순위대로 나열하고, 실패 시 다음으로 폴백한다.
-    //   SoftC(8002 · undetected_chromedriver) > 라이브 지표 에이전트(8001 · Playwright) > 클라우드
-    // (예: 구버전 SoftC 에이전트에 overlap 엔드포인트가 없으면 8001/클라우드로 자동 폴백)
-    const candidates: { base?: string; label: string }[] = [];
-    if (softcLocalRunning) candidates.push({ base: SOFTC_AGENT_URL, label: 'SoftC 에이전트(8002·undetected)' });
-    if (localAgentRunning) candidates.push({ base: LOCAL_AGENT_URL, label: '라이브 지표 에이전트(8001·Playwright)' });
-    if (isBackendAvailable()) candidates.push({ base: undefined, label: '클라우드 백엔드' });
-    if (candidates.length === 0) {
-      setOvError('관계도 수집은 SoftC 에이전트(8002) 또는 라이브 지표 에이전트(8001), 혹은 클라우드 백엔드가 필요합니다.');
+    // 크롬 확장(v0.6.0+)으로 수집 — 로컬 에이전트 불필요
+    if (!extVersionAtLeast(softcExtVersion, '0.6.0')) {
+      setOvError('관계도 수집에는 TubeMetric 크롬 확장 v0.6.0 이상이 필요합니다. 확장프로그램 설치 탭을 확인하세요.');
       setOvStatus('error');
       return;
     }
@@ -990,31 +984,27 @@ const App: React.FC = () => {
     setOvStatus('loading');
     setOvError('');
 
-    let lastErr = '';
-    for (let i = 0; i < candidates.length; i++) {
-      const { base, label } = candidates[i];
-      try {
-        const result = await fetchOverlapGraph(platform, creatorId, 'month', periodStart, base);
-        if (result.status === 'error') {
-          lastErr = result.error || '관계도 수집에 실패했습니다.';
-          addSystemLog('warn', 'error', `관계도 수집 실패(${label}): ${lastErr}`, { location: '관계도', creatorId, os: navigator.platform });
-          continue; // 다음 엔진으로 폴백
-        }
-        setOvResult(result);
-        setRelView({ scale: 1, tx: 0, ty: 0 });
-        setRelPos({}); setRelSelected(null); setRelFocus(null);
-        setRelSort({ key: 'strength', dir: 'desc' });
-        setOvStatus('done');
+    try {
+      const result = await fetchOverlapViaExtension(platform, creatorId, 'month', periodStart);
+      refreshGuard();
+      if (result.status === 'error') {
+        const msg = result.error || '관계도 수집에 실패했습니다.';
+        addSystemLog('warn', 'error', `관계도 수집 실패(확장): ${msg}`, { location: '관계도', creatorId, os: navigator.platform });
+        setOvError(msg);
+        setOvStatus('error');
         return;
-      } catch (e: any) {
-        lastErr = e?.response?.data?.detail || e?.message || String(e);
-        console.error(`관계도 오류(${label}):`, lastErr);
-        addSystemLog('warn', 'error', `관계도 수집 오류(${label}): ${lastErr}`, { location: '관계도', os: navigator.platform });
-        // 계속 다음 후보로 폴백
       }
+      setOvResult(result as OverlapGraphResult);
+      setRelView({ scale: 1, tx: 0, ty: 0 });
+      setRelPos({}); setRelSelected(null); setRelFocus(null);
+      setRelSort({ key: 'strength', dir: 'desc' });
+      setOvStatus('done');
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      addSystemLog('warn', 'error', `관계도 수집 오류(확장): ${msg}`, { location: '관계도', os: navigator.platform });
+      setOvError(`관계도를 수집하지 못했습니다. ${msg}`);
+      setOvStatus('error');
     }
-    setOvError(`관계도를 수집하지 못했습니다. ${lastErr}`.trim());
-    setOvStatus('error');
   };
 
   const handleAdStart = async () => {
@@ -1272,6 +1262,7 @@ const App: React.FC = () => {
     '7d': '7일',
     '30d': '30일',
     '90d': '90일',
+    '1y': '1년',
     'all': '전체'
   };
 
@@ -1880,8 +1871,8 @@ const App: React.FC = () => {
                     }`}
                   >
                     <Package2 size={15} className={isActive ? 'text-violet-600' : 'text-[#a0a0b8] group-hover:text-violet-500'} />
-                    <span className="flex-1 text-left">로컬 에이전트 설치</span>
-                    {!localAgentRunning && (
+                    <span className="flex-1 text-left">확장프로그램 설치</span>
+                    {!softcExtVersion && (
                       <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shrink-0" />
                     )}
                   </button>
@@ -2101,7 +2092,7 @@ const App: React.FC = () => {
                               </button>
                            </div>
                            <div className={`grid grid-cols-4 gap-1.5 transition-opacity ${!useDateFilter ? 'opacity-30' : ''}`}>
-                             {(['all', '90d', '30d', '7d'] as AnalysisPeriod[]).map(p => (
+                             {(['1y', '90d', '30d', '7d'] as AnalysisPeriod[]).map(p => (
                                <button
                                  key={p}
                                  disabled={!useDateFilter}
@@ -3250,7 +3241,7 @@ const App: React.FC = () => {
               const resetView = () => { setRelView({ scale: 1, tx: 0, ty: 0 }); setRelPos({}); setRelSelected(null); setRelFocus(null); };
 
               const periodStartShown = ovPeriodStart || defaultPeriodStart(relPeriod);
-              const canRun = ovStatus !== 'loading' && (softcLocalRunning || localAgentRunning || isBackendAvailable());
+              const canRun = ovStatus !== 'loading' && extVersionAtLeast(softcExtVersion, '0.6.0');
 
               return (
             <div className="space-y-6 animate-in fade-in duration-300">
@@ -3317,13 +3308,10 @@ const App: React.FC = () => {
                       : <><Network size={15} /> 관계도 수집</>}
                   </button>
                 </div>
-                {!softcLocalRunning && !localAgentRunning && !isBackendAvailable() && (
-                  <p className="mt-3 text-[11px] text-amber-600 flex items-center gap-1.5"><AlertCircle size={12} /> 관계도 수집은 SoftC 에이전트(8002)·라이브 지표 에이전트(8001) 또는 클라우드 백엔드가 필요합니다.</p>
-                )}
-                {(softcLocalRunning || localAgentRunning) && (
-                  <p className="mt-3 text-[11px] text-[#a0a0b8] flex items-center gap-1.5">
-                    <Share2 size={12} /> 수집 엔진: {softcLocalRunning ? 'SoftC 에이전트 (undetected_chromedriver · 봇 감지 우회 최강)' : '라이브 지표 에이전트 (Playwright + 설치 Chrome)'}
-                  </p>
+                {extVersionAtLeast(softcExtVersion, '0.6.0') ? (
+                  <p className="mt-3 text-[11px] text-[#a0a0b8] flex items-center gap-1.5"><Share2 size={12} /> 수집 엔진: 크롬 확장 v{softcExtVersion} (내 크롬에서 직접 수집)</p>
+                ) : (
+                  <p className="mt-3 text-[11px] text-amber-600 flex items-center gap-1.5"><AlertCircle size={12} /> 관계도 수집에는 크롬 확장 v0.6.0 이상이 필요합니다. <button onClick={() => setActiveTab('install')} className="underline">확장프로그램 설치</button></p>
                 )}
               </div>
 
@@ -4211,150 +4199,131 @@ const App: React.FC = () => {
 
           ) : activeTab === 'install' ? (
             /* ══════════════════════════════════════════════════════════
-               로컬 에이전트 통합 설치 탭
+               확장프로그램 설치 탭
                ══════════════════════════════════════════════════════════ */
             <div className="animate-in fade-in duration-300 w-full space-y-6">
               {/* 헤더 */}
-              <div>
-                <h2 className="text-[22px] font-bold text-[#0f0f23] tracking-tight">로컬 에이전트 설치</h2>
-                <p className="text-sm text-[#8888a8] mt-1">라이브 지표 · Instagram · TikTok 분석에 필요한 모든 에이전트를 한 번에 설치합니다</p>
+              <div className="flex items-start justify-between gap-4 flex-wrap">
+                <div>
+                  <h2 className="text-[22px] font-bold text-[#0f0f23] tracking-tight">확장프로그램 설치</h2>
+                  <p className="text-sm text-[#8888a8] mt-1">라이브 지표 · 관계도 · Instagram · TikTok 분석은 TubeMetric 크롬 확장 하나로 동작합니다. 별도 프로그램 설치가 필요 없습니다.</p>
+                </div>
+                {softcExtVersion ? (
+                  <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
+                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
+                    <span className="text-xs text-emerald-600 font-medium">연결됨 · v{softcExtVersion}</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 px-3 py-1.5 bg-orange-50 border border-orange-500/30 rounded-lg">
+                    <span className="w-1.5 h-1.5 bg-orange-400 rounded-full animate-pulse" />
+                    <span className="text-xs text-orange-600 font-medium">미설치 또는 미연결</span>
+                  </div>
+                )}
               </div>
 
-              {/* 2-column grid on wide screens */}
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-
-                {/* 통합 설치 카드 — 넓게 */}
-                <div className="xl:col-span-2 bg-gradient-to-br from-violet-600/10 to-blue-600/10 border border-violet-300 rounded-2xl p-7">
-                  <div className="flex items-center gap-3 mb-5">
-                    <div className="w-11 h-11 rounded-xl bg-violet-100 flex items-center justify-center shrink-0">
-                      <Package2 size={22} className="text-violet-600" />
+                {/* 왼쪽: 설치 단계 */}
+                <div className="xl:col-span-2 bg-white border border-[#e0e1ef] rounded-2xl p-6 space-y-6">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <p className="text-base font-semibold text-[#0f0f23] flex items-center gap-2"><Package2 size={18} className="text-violet-600" /> 처음 설치하기 (약 2분)</p>
+                    <div className="flex gap-2">
+                      <a href={SOFTC_EXTENSION_ZIP_URL} className="flex items-center gap-1.5 px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold rounded-lg"><Download size={14} /> 확장 다운로드 (zip)</a>
+                      <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 px-3 py-2 bg-[#f0f0f8] hover:bg-[#e8e8f4] text-[#5a5a7a] text-sm rounded-lg"><ExternalLink size={14} /> 소스 보기</a>
                     </div>
-                    <div>
-                      <div className="text-base font-bold text-[#0f0f23]">TubeMetric 전체 에이전트</div>
-                      <div className="text-xs text-[#8888a8] mt-0.5">Python · 모든 패키지 내장 — 별도 설치 불필요</div>
-                    </div>
-                    <span className="ml-auto text-[10px] bg-violet-600/20 text-violet-700 px-2.5 py-1 rounded-full border border-violet-300 font-semibold shrink-0">권장</span>
                   </div>
 
-                  {/* 포함 항목 */}
-                  <div className="grid grid-cols-3 gap-3 mb-6">
-                    {[
-                      { icon: Tv2,       color: 'text-orange-600', bg: 'bg-orange-50 border-orange-200', label: '라이브 지표 분석', port: '8001' },
-                      { icon: Instagram, color: 'text-pink-600',   bg: 'bg-pink-50 border-pink-200',     label: 'Instagram 분석', port: '8003' },
-                      { icon: Music,     color: 'text-cyan-700',   bg: 'bg-cyan-50 border-cyan-200',     label: 'TikTok 분석',    port: '8003' },
-                    ].map(({ icon: Icon, color, bg, label, port }) => (
-                      <div key={label} className={`flex items-center gap-3 p-4 rounded-xl border ${bg}`}>
-                        <Icon size={18} className={color} />
-                        <div>
-                          <div className="text-[13px] font-semibold text-[#3a3a5a]">{label}</div>
-                          <div className="text-[11px] text-[#aaaac0] mt-0.5">port {port}</div>
-                        </div>
+                  {[
+                    { n: 1, title: 'zip 파일 다운로드', body: <>위 <b>확장 다운로드 (zip)</b> 버튼을 누릅니다. <code className="bg-[#f4f4f8] px-1 rounded">PARABLE-TUBEMETRIC-test-softc.zip</code> 같은 이름의 파일이 다운로드 폴더에 저장됩니다.</> },
+                    { n: 2, title: '압축 풀기', body: <>zip 파일을 <b>오른쪽 클릭 → 압축 풀기(모두 압축 풀기)</b>를 누릅니다. 풀린 폴더 안에 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더가 있습니다. <b>이 폴더를 지우거나 옮기면 확장이 동작하지 않으니</b> 문서 폴더처럼 오래 둘 곳에 두세요. (예: <code className="bg-[#f4f4f8] px-1 rounded">문서\TubeMetric\softc-extension</code>)</> },
+                    { n: 3, title: '확장 관리 페이지 열기', body: <>크롬 주소창에 <code className="bg-[#f4f4f8] px-1 rounded">chrome://extensions</code> 를 입력하고 Enter. (메뉴 ⋮ → 확장 프로그램 → 확장 프로그램 관리 로도 열 수 있습니다)</> },
+                    { n: 4, title: '개발자 모드 켜기', body: <>페이지 <b>오른쪽 위의 "개발자 모드"</b> 스위치를 켭니다. 위쪽에 버튼 세 개가 새로 나타납니다.</> },
+                    { n: 5, title: '"압축해제된 확장 프로그램을 로드합니다" 클릭', body: <>폴더 선택 창이 뜨면 2단계의 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더를 선택합니다. (그 안의 파일이 아니라 <b>폴더 자체</b>를 선택해야 합니다. 폴더 안에 <code className="bg-[#f4f4f8] px-1 rounded">manifest.json</code> 이 보이면 맞는 폴더입니다)</> },
+                    { n: 6, title: '고정하고 확인하기', body: <>목록에 <b>"TubeMetric 수집기 (테스트)"</b> 카드가 생기면 성공입니다. 툴바의 퍼즐 아이콘 🧩 에서 핀으로 고정해 두면 편합니다.</> },
+                    { n: 7, title: '이 페이지 새로고침', body: <>TubeMetric 페이지를 새로고침(F5)하면 오른쪽 위 상태가 <b className="text-emerald-600">연결됨</b>으로 바뀝니다. 오른쪽 "연결 상태" 카드에서도 확인할 수 있습니다.</> },
+                  ].map(step => (
+                    <div key={step.n} className="flex gap-4">
+                      <div className="w-7 h-7 rounded-full bg-violet-600 text-white text-xs font-bold flex items-center justify-center shrink-0">{step.n}</div>
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-[#1a1a2e]">{step.title}</p>
+                        <p className="text-[13px] text-[#5a5a7a] leading-relaxed">{step.body}</p>
                       </div>
-                    ))}
-                  </div>
-
-                  {/* 특징 */}
-                  <div className="grid grid-cols-2 gap-2 mb-7 text-xs text-[#5a5a7a]">
-                    {[
-                      'Python 런타임 내장 — pip 불필요',
-                      'Windows 시작 시 자동 실행',
-                      'Chrome 버전 자동 감지 (146, 147, ...)',
-                      'bot 감지 우회 (yt-dlp 쿠키 방식)',
-                    ].map(t => (
-                      <p key={t} className="flex items-center gap-2">
-                        <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                        {t}
-                      </p>
-                    ))}
-                  </div>
-
-                  {/* 다운로드 버튼 */}
-                  <div className="flex flex-col sm:flex-row gap-3">
-                    {(detectOS() === 'windows' || detectOS() === 'other') && (
-                      <a
-                        href={ALL_INSTALLER_URLS.windows}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => {
-                          setWaitingForAgent(true);
-                          const stop = waitForLocalAgent(() => {
-                            setLocalAgentRunning(true);
-                            setWaitingForAgent(false);
-                          });
-                          setTimeout(stop, 300000);
-                        }}
-                        className="flex items-center justify-center gap-2 flex-1 py-3.5 bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold rounded-xl transition-colors shadow-sm shadow-violet-200"
-                      >
-                        <Download size={16} /> Windows (.exe) 다운로드
-                      </a>
-                    )}
-                    {(detectOS() === 'macos' || detectOS() === 'other') && (
-                      <a
-                        href={ALL_INSTALLER_URLS.macos}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => {
-                          setWaitingForAgent(true);
-                          const stop = waitForLocalAgent(() => {
-                            setLocalAgentRunning(true);
-                            setWaitingForAgent(false);
-                          });
-                          setTimeout(stop, 300000);
-                        }}
-                        className="flex items-center justify-center gap-2 flex-1 py-3.5 bg-[#eeeffe] hover:bg-violet-100 text-violet-700 text-sm font-semibold rounded-xl transition-colors"
-                      >
-                        <Download size={16} /> macOS (.pkg) 다운로드
-                      </a>
-                    )}
-                  </div>
-
-                  {waitingForAgent && (
-                    <div className="mt-4 flex items-center gap-2 text-xs text-[#8888a8]">
-                      <Loader2 size={12} className="animate-spin text-violet-600" />
-                      설치 완료 후 에이전트 자동 감지 대기 중...
                     </div>
-                  )}
+                  ))}
+
+                  <div className="border-t border-[#ececf6] pt-5 space-y-3">
+                    <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><RefreshCw size={15} className="text-violet-600" /> 업데이트하기</p>
+                    <ol className="list-decimal ml-5 space-y-1.5 text-[13px] text-[#5a5a7a]">
+                      <li>새 zip 을 받아 압축을 풀고, 기존 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더에 <b>덮어쓰기</b> 합니다.</li>
+                      <li><code className="bg-[#f4f4f8] px-1 rounded">chrome://extensions</code> 에서 TubeMetric 카드의 <b>새로고침(↻) 버튼</b>을 누릅니다.</li>
+                      <li>TubeMetric 페이지를 새로고침합니다. 연결 상태의 버전 숫자가 올라갔는지 확인하세요.</li>
+                    </ol>
+                    <p className="text-[12px] text-[#8888a8]">다른 폴더에 풀었다면 기존 카드를 <b>삭제</b>한 뒤 새 폴더로 5단계를 다시 하면 됩니다. 수집 기록(쿨다운·캐시)은 확장을 삭제하면 초기화됩니다.</p>
+                  </div>
+
+                  <div className="border-t border-[#ececf6] pt-5 space-y-3">
+                    <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><Globe size={15} className="text-violet-600" /> 다른 브라우저 (엣지 · 웨일 · 브레이브)</p>
+                    <div className="grid sm:grid-cols-3 gap-3 text-[12px] text-[#5a5a7a]">
+                      <div className="bg-[#f7f7fc] border border-[#ececf6] rounded-xl p-3 space-y-1"><p className="font-semibold text-[#1a1a2e]">Microsoft Edge</p><p>주소창 <code>edge://extensions</code> → 왼쪽 아래 <b>개발자 모드</b> 켜기 → <b>압축 풀린 파일 로드</b> → 폴더 선택</p></div>
+                      <div className="bg-[#f7f7fc] border border-[#ececf6] rounded-xl p-3 space-y-1"><p className="font-semibold text-[#1a1a2e]">네이버 웨일</p><p>주소창 <code>whale://extensions</code> → 오른쪽 위 <b>개발자 모드</b> 켜기 → <b>압축 해제된 확장 앱 로드</b> → 폴더 선택</p></div>
+                      <div className="bg-[#f7f7fc] border border-[#ececf6] rounded-xl p-3 space-y-1"><p className="font-semibold text-[#1a1a2e]">Brave</p><p>주소창 <code>brave://extensions</code> → 크롬과 같은 순서. 실드(사자 아이콘)가 수집을 막으면 해당 사이트에서 실드를 끄세요.</p></div>
+                    </div>
+                    <p className="text-[12px] text-[#8888a8]">크롬 102 이상(2022년 이후 버전)이면 버전과 상관없이 동작합니다. 크롬이 업데이트돼도 다시 설치할 필요가 없습니다.</p>
+                  </div>
                 </div>
 
-                {/* 오른쪽: 연결 상태 + 설치 안내 */}
+                {/* 오른쪽: 연결 상태 · 사용 전 확인 · 문제 해결 */}
                 <div className="flex flex-col gap-4">
-                  {/* 연결 상태 */}
                   <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 space-y-3">
-                    <p className="text-sm font-semibold text-[#0f0f23]">에이전트 연결 상태</p>
+                    <p className="text-sm font-semibold text-[#0f0f23]">연결 상태</p>
                     {[
-                      { label: '라이브 지표 에이전트', port: '8001', ok: localAgentRunning },
-                      { label: '크롬 확장 (라이브 지표 · Instagram · TikTok)', port: softcExtVersion ? `v${softcExtVersion}` : 'ext', ok: !!softcExtVersion },
-                    ].map(({ label, port, ok }) => (
-                      <div key={port} className="flex items-center justify-between py-2 border-b border-[#f0f0f8] last:border-0">
+                      { label: '확장 프로그램', ok: !!softcExtVersion, detail: softcExtVersion ? `v${softcExtVersion}` : '미연결' },
+                      { label: '라이브 지표', ok: !!softcExtVersion, detail: softcExtVersion ? '사용 가능' : '-' },
+                      { label: '관계도', ok: extVersionAtLeast(softcExtVersion, '0.6.0'), detail: extVersionAtLeast(softcExtVersion, '0.6.0') ? '사용 가능' : '0.6.0 이상 필요' },
+                      { label: 'Instagram · TikTok', ok: socialExtReady, detail: socialExtReady ? '사용 가능' : '0.2.0 이상 필요' },
+                    ].map(({ label, ok, detail }) => (
+                      <div key={label} className="flex items-center justify-between py-2 border-b border-[#f0f0f8] last:border-0">
                         <div className="flex items-center gap-2.5 text-xs text-[#5a5a7a]">
                           <span className={`w-2 h-2 rounded-full shrink-0 ${ok ? 'bg-emerald-400 animate-pulse' : 'bg-[#d0d0e8]'}`} />
                           <span>{label}</span>
-                          <span className="text-[#c0c0d8] font-mono">{/^\d+$/.test(port) ? `:${port}` : port}</span>
                         </div>
-                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${ok ? 'text-emerald-700 bg-emerald-50' : 'text-[#9090b0] bg-[#f0f0f8]'}`}>
-                          {ok ? '연결됨' : '미연결'}
-                        </span>
+                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${ok ? 'text-emerald-700 bg-emerald-50' : 'text-[#9090b0] bg-[#f0f0f8]'}`}>{detail}</span>
                       </div>
                     ))}
+                    <button
+                      onClick={() => checkSoftcExtension().then(v => { setSoftcExtVersion(v); if (!v) alert('확장이 감지되지 않았습니다. 설치 후 이 페이지를 새로고침(F5)해 보세요.'); })}
+                      className="w-full mt-1 py-2 bg-[#f0f0f8] hover:bg-[#e8e8f4] text-[#5a5a7a] text-xs font-medium rounded-lg flex items-center justify-center gap-1.5"
+                    ><RefreshCw size={12} /> 다시 확인</button>
                   </div>
 
-                  {/* 설치 방법 */}
-                  <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 flex-1">
-                    <p className="text-sm font-semibold text-[#0f0f23] mb-4">설치 방법</p>
-                    <ol className="space-y-3 text-xs text-[#5a5a7a]">
-                      {[
-                        '위 다운로드 버튼으로 파일을 받습니다',
-                        <>다운로드된 파일을 실행하고 <strong className="text-[#1a1a2e]">다음</strong>을 클릭합니다</>,
-                        '설치가 완료되면 두 에이전트가 자동으로 시작됩니다',
-                        <>이 페이지에서 연결 상태가 <span className="text-emerald-600 font-medium">연결됨</span>으로 바뀌면 수집 가능합니다</>,
-                      ].map((step, i) => (
-                        <li key={i} className="flex items-start gap-3">
-                          <span className="w-5 h-5 rounded-full bg-violet-100 text-violet-700 text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">{i+1}</span>
-                          <span className="leading-relaxed">{step}</span>
-                        </li>
-                      ))}
-                    </ol>
-                    <p className="text-[11px] text-[#aaaac0] mt-5 pt-3 border-t border-[#f0f0f8]">※ PC에 Chrome이 설치되어 있어야 합니다</p>
+                  <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 space-y-2">
+                    <p className="text-sm font-semibold text-[#0f0f23]">사용 전 확인</p>
+                    <ul className="space-y-1.5 text-[12px] text-[#5a5a7a]">
+                      <li className="flex gap-2"><CheckCircle2 size={13} className="text-emerald-600 shrink-0 mt-0.5" /> Instagram 은 같은 크롬에서 instagram.com 에 <b>로그인</b>돼 있어야 합니다.</li>
+                      <li className="flex gap-2"><CheckCircle2 size={13} className="text-emerald-600 shrink-0 mt-0.5" /> TikTok · 라이브 지표 · 관계도는 로그인 없이 됩니다.</li>
+                      <li className="flex gap-2"><CheckCircle2 size={13} className="text-emerald-600 shrink-0 mt-0.5" /> 수집은 백그라운드 탭에서 진행되고 끝나면 자동으로 닫힙니다. 수집 중에 그 탭을 닫지 마세요.</li>
+                      <li className="flex gap-2"><CheckCircle2 size={13} className="text-emerald-600 shrink-0 mt-0.5" /> 차단 방지를 위해 한 번에 하나만, 정해진 속도와 하루 한도 안에서 수집합니다.</li>
+                    </ul>
+                  </div>
+
+                  <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 space-y-3">
+                    <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><HelpCircle size={15} className="text-violet-600" /> 문제 해결</p>
+                    {[
+                      ['설치했는데 "미연결"로 나와요', 'TubeMetric 페이지를 새로고침(F5)하세요. 그래도 안 되면 chrome://extensions 에서 카드가 켜져 있는지(파란 스위치) 확인하고, 카드의 ↻ 를 누른 뒤 다시 새로고침합니다.'],
+                      ['"매니페스트 파일이 없거나 읽을 수 없습니다"', '폴더를 잘못 골랐습니다. manifest.json 이 바로 들어 있는 softc-extension 폴더를 선택하세요. (zip 파일 자체나 상위 폴더 X)'],
+                      ['"개발자 모드 확장 프로그램 사용 중지" 팝업', '크롬이 시작할 때 보여주는 안내입니다. "취소"나 X 를 누르면 계속 사용할 수 있습니다. 끄기를 누르면 chrome://extensions 에서 다시 켜세요.'],
+                      ['회사 PC라 개발자 모드가 회색이에요', '관리자 정책으로 막힌 상태입니다. IT 담당자에게 개발자 모드 허용을 요청하거나 개인 PC에서 사용하세요.'],
+                      ['확장 카드에 "오류" 버튼이 빨갛게 떠요', '"오류"를 눌러 내용을 확인하고 "모두 지우기" 후 ↻ 를 누르세요. 계속되면 그 메시지를 캡처해서 알려주세요.'],
+                      ['수집 중 탭이 앞으로 떠요', 'Instagram 로그인, TikTok 보안 퍼즐, 보안 검문소처럼 사람이 직접 해야 할 때만 뜹니다. 그 탭에서 처리하면 이어서 진행됩니다.'],
+                      ['빨간 "쿨다운" 배너가 떠요', '사이트가 차단 신호를 보내 자동으로 멈춘 상태입니다. 표시된 시각까지 기다리는 것이 가장 안전합니다. 급하면 "쿨다운 해제"를 누를 수 있지만 IP 차단 위험이 있습니다.'],
+                      ['폴더를 지웠더니 확장이 사라졌어요', '압축 해제 방식 확장은 그 폴더를 계속 사용합니다. zip 을 다시 받아 1단계부터 설치하세요.'],
+                    ].map(([q, a]) => (
+                      <details key={q} className="group border-b border-[#f0f0f8] pb-2 last:border-0">
+                        <summary className="cursor-pointer text-[12px] font-medium text-[#1a1a2e] list-none flex items-center justify-between gap-2">
+                          {q}<ChevronDown size={13} className="text-[#a0a0b8] group-open:rotate-180 transition-transform shrink-0" />
+                        </summary>
+                        <p className="mt-1.5 text-[12px] text-[#5a5a7a] leading-relaxed">{a}</p>
+                      </details>
+                    ))}
                   </div>
                 </div>
               </div>

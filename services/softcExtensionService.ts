@@ -216,3 +216,18 @@ export interface GuardStatus {
 }
 export const getGuardStatus = () => callExtension<GuardStatus>('guardStatus', {}, undefined, 5000);
 export const resetGuard = (platform: GuardPlatform) => callExtension<GuardStatus>('guardReset', { platform }, undefined, 5000);
+
+/** 확장 버전 비교 (a >= b) */
+export const extVersionAtLeast = (version: string | null, min: string): boolean => {
+  if (!version) return false;
+  const a = version.split('.').map(n => parseInt(n, 10) || 0);
+  const b = min.split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
+  return true;
+};
+
+/** 관계도(overlap) 수집 (결과 형식은 fetchOverlapGraph 와 동일) */
+export const fetchOverlapViaExtension = (
+  platform: string, creatorId: string, period: 'week' | 'month', periodStart: string,
+  onProgress?: (p: SoftcExtProgress) => void,
+) => callExtension<any>('crawlOverlap', { platform, creatorId, period, periodStart }, onProgress, 5 * 60 * 1000);

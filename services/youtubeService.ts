@@ -6,7 +6,7 @@ import { VideoDetail, VideoResult, CommentInfo, AdVideoDetail, AdDetectionResult
 const API_KEY = process.env.API_KEY;
 const BASE_URL = 'https://www.googleapis.com/youtube/v3';
 
-export type AnalysisPeriod = '7d' | '30d' | '90d' | 'all';
+export type AnalysisPeriod = '7d' | '30d' | '90d' | '1y' | 'all';
 
 const getErrorMessage = (error: any): string => {
   if (error.response?.data?.error?.message) {
@@ -262,7 +262,7 @@ export const fetchChannelStats = async (
   
   const getCutoff = (cfg: FetchStatsConfig) => {
     if (!cfg.useDateFilter || cfg.period === 'all') return null;
-    const days = cfg.period === '7d' ? 7 : cfg.period === '30d' ? 30 : 90;
+    const days = cfg.period === '7d' ? 7 : cfg.period === '30d' ? 30 : cfg.period === '1y' ? 365 : 90;
     return new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   };
 
