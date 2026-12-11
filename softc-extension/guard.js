@@ -11,11 +11,11 @@
 /* global sleep, rand */
 
 const GUARD_CONFIG = {
-  softc:     { label: '라이브 지표(softc.one)', minGapMs: 2500, perJob: 30, perDay: 200, baseCooldownMin: 10, cacheTtlMin: 180, restEvery: 10, restMs: [30000, 60000] },
-  instagram: { label: 'Instagram',             minGapMs: 4000, perJob: 20, perDay: 60,  baseCooldownMin: 30, cacheTtlMin: 360, restEvery: 5,  restMs: [45000, 90000] },
-  tiktok:    { label: 'TikTok',                minGapMs: 3000, perJob: 30, perDay: 100, baseCooldownMin: 15, cacheTtlMin: 360, restEvery: 8,  restMs: [30000, 60000] },
+  softc:     { label: '라이브 지표(softc.one)', minGapMs: 2500, perJob: 30, perDay: 200, baseCooldownMin: 3,  cacheTtlMin: 180, restEvery: 10, restMs: [30000, 60000] },
+  instagram: { label: 'Instagram',             minGapMs: 4000, perJob: 20, perDay: 60,  baseCooldownMin: 3,  cacheTtlMin: 360, restEvery: 5,  restMs: [45000, 90000] },
+  tiktok:    { label: 'TikTok',                minGapMs: 3000, perJob: 30, perDay: 100, baseCooldownMin: 3,  cacheTtlMin: 360, restEvery: 8,  restMs: [30000, 60000] },
 };
-const MAX_COOLDOWN_MIN = 24 * 60;
+const MAX_COOLDOWN_MIN = 10; // 3분 → 6분 → 최대 10분
 
 class BlockedError extends Error {
   constructor(platform, reason, opts = {}) {
@@ -38,6 +38,9 @@ async function guardLoad(platform) {
   if (st.day !== todayKey()) { st.day = todayKey(); st.dayCount = 0; }
   st.strikes = st.strikes || 0;
   st.cooldownUntil = st.cooldownUntil || 0;
+  // 이전 버전에서 걸린 긴 쿨다운(30분 등)은 새 최대치로 줄인다
+  const cap = (st.lastStrikeAt || Date.now()) + MAX_COOLDOWN_MIN * 60000;
+  if (st.cooldownUntil > cap) st.cooldownUntil = cap;
   st.lastAt = st.lastAt || 0;
   return st;
 }
@@ -144,10 +147,10 @@ const Guard = {
     return { minutes: min, until: st.cooldownUntil };
   },
 
-  // 정상 수집 성공 시 경고 횟수를 천천히 줄인다 (마지막 경고 후 6시간 지나면 1씩)
+  // 정상 수집 성공 시 경고 횟수를 천천히 줄인다 (마지막 경고 후 1시간 지나면 1씩)
   async success(platform) {
     const st = await guardLoad(platform);
-    if (st.strikes > 0 && Date.now() - (st.lastStrikeAt || 0) > 6 * 3600 * 1000) {
+    if (st.strikes > 0 && Date.now() - (st.lastStrikeAt || 0) > 3600 * 1000) {
       st.strikes -= 1;
       st.lastStrikeAt = Date.now();
       await guardSave(platform, st);

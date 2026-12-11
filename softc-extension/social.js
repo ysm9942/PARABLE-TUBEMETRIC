@@ -10,14 +10,23 @@
 
 /* global sleep, rand, run, waitTabComplete, Guard */
 
-async function openWorkWindow(url) {
+async function openWorkWindow(url, opts = {}) {
+  if (opts.window) {
+    // 작은 별도 창 (포커스는 뺏지 않음). Instagram 은 화면에 보여야 무한 스크롤·지연 로딩이 정상 동작한다.
+    const win = await chrome.windows.create({ url, focused: false, type: 'normal', width: 520, height: 900, left: 40, top: 40 });
+    const tab = (win.tabs && win.tabs[0]) || (await chrome.tabs.query({ windowId: win.id }))[0];
+    return { windowId: win.id, tabId: tab.id, ownWindow: true };
+  }
   // 별도 창 대신 현재 창의 백그라운드 탭 (화면에 아무것도 뜨지 않음)
   const tab = await chrome.tabs.create({ url, active: false });
   return { windowId: tab.windowId, tabId: tab.id };
 }
 
 async function closeWork(w) {
-  try { await chrome.tabs.remove(w.tabId); } catch (_) {}
+  try {
+    if (w.ownWindow) await chrome.windows.remove(w.windowId);
+    else await chrome.tabs.remove(w.tabId);
+  } catch (_) {}
 }
 
 async function surfaceWindow(w) {
@@ -63,7 +72,79 @@ function igPageState() {
   return { path, loginWall, notFound, notFoundText, hasProfile, challenge, links, title: document.title };
 }
 
-// 1순위: Instagram 웹이 지금 쓰는 내부 API 를 같은 출처에서 호출 (로그인 쿠키 자동 포함)
+
+// 1순위 (2026 방식): 릴스 탭을 실제로 열고, Instagram 웹이 스스로 받은 데이터만 읽는다.
+//   - 첫 화면: HTML 안의 <script type="application/json"> (서버 렌더링된 xdt_api__v1__clips__user__connection_v2)
+//   - 스크롤 시: 페이지가 보낸 /graphql/query 응답 (hook_social.js 가 기록)
+//   - 그리드 화면: 릴스 링크와 썸네일 위 조회수
+//   우리가 직접 API 를 호출하지 않으므로 401/429("잠시 후 다시 시도") 같은 자동화 차단을 거의 받지 않는다.
+//   product_type 이 clips 인 것만 남겨 릴스만 수집한다.
+function igCollectFromPage() {
+  const found = new Map();
+  const parseNum = (text) => {
+    const t = String(text || '').trim().replace(/[,\s]/g, '');
+    const m = t.match(/^([\d.]+)([만억천KkMm]?)$/);
+    if (!m) return 0;
+    let n = parseFloat(m[1]);
+    const u = m[2];
+    if (u === '만') n *= 1e4; else if (u === '억') n *= 1e8; else if (u === '천' || /k/i.test(u)) n *= 1e3; else if (/m/i.test(u)) n *= 1e6;
+    return Math.round(n);
+  };
+  const visit = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 30) return;
+    if (Array.isArray(o)) { for (const v of o) visit(v, depth + 1); return; }
+    if (typeof o.code === 'string' && ('like_count' in o || 'play_count' in o || 'ig_play_count' in o || 'taken_at' in o)) {
+      const isReel = o.product_type ? o.product_type === 'clips' : (o.media_type === 2 || 'play_count' in o || 'ig_play_count' in o);
+      if (isReel) {
+        const prev = found.get(o.code) || {};
+        const cands = o.image_versions2 && o.image_versions2.candidates;
+        found.set(o.code, {
+          media_pk: String(o.pk || o.id || prev.media_pk || ''),
+          code: o.code,
+          caption_text: (o.caption && o.caption.text) || prev.caption_text || '',
+          taken_at: o.taken_at ? new Date(o.taken_at * 1000).toISOString() : (prev.taken_at || ''),
+          like_count: o.like_count || prev.like_count || 0,
+          comment_count: o.comment_count || prev.comment_count || 0,
+          view_count: o.play_count || o.ig_play_count || o.view_count || o.video_view_count || prev.view_count || 0,
+          thumbnail_url: (cands && cands[0] && cands[0].url) || prev.thumbnail_url || '',
+        });
+      }
+    }
+    for (const k in o) visit(o[k], depth + 1);
+  };
+  const parseText = (txt) => {
+    const t = String(txt || '').replace(/^for \(;;\);/, '');
+    for (const part of t.split(/\n(?=\{)/)) { try { visit(JSON.parse(part), 0); } catch (_) {} }
+  };
+  let ssr = 0;
+  for (const sc of document.querySelectorAll('script[type="application/json"]')) {
+    const t = sc.textContent || '';
+    if (t.length > 50 && /"code":"/.test(t) && /clips|play_count|xdt_api/.test(t)) { ssr++; parseText(t); }
+  }
+  const caps = window.__SOCIAL_CAPTURES__ || [];
+  let blocked = '';
+  for (const c of caps) {
+    parseText(c.body);
+    if (/"require_login":true|login_required|Please wait a few minutes|몇 분 후에 다시/i.test(String(c.body).slice(0, 500))) blocked = String(c.body).slice(0, 160);
+  }
+  // 그리드: 릴스 링크 + 썸네일 위 조회수 (API 데이터에 조회수가 없을 때 보완)
+  const grid = [];
+  for (const a of document.querySelectorAll("a[href*='/reel/']")) {
+    const m = (a.getAttribute('href') || '').match(/\/reel\/([A-Za-z0-9_-]+)/);
+    if (!m) continue;
+    const spans = [...a.querySelectorAll('span')].map((x) => (x.textContent || '').trim()).filter((t) => /^[\d.,]+[만억천KkMm]?$/.test(t));
+    const img = a.querySelector('img');
+    grid.push({ code: m[1], view_count: spans.length ? parseNum(spans[0]) : 0, thumbnail_url: img ? (img.currentSrc || img.src || '') : '' });
+  }
+  for (const g of grid) {
+    const r = found.get(g.code);
+    if (r && !r.view_count && g.view_count) r.view_count = g.view_count;
+    if (r && !r.thumbnail_url) r.thumbnail_url = g.thumbnail_url;
+  }
+  return { reels: [...found.values()], grid, ssr, captures: caps.length, blocked, y: window.scrollY, h: document.body ? document.body.scrollHeight : 0 };
+}
+
+// 2순위: Instagram 웹이 지금 쓰는 내부 API 를 같은 출처에서 호출 (로그인 쿠키 자동 포함)
 //   ① GraphQL clips 커넥션 (doc_id 27234427476213202, xdt_api__v1__clips__user__connection_v2)
 //      — 2026년 7월 instaloader 가 조회수(play_count) 수집용으로 채택한 최신 경로
 //   ② REST /api/v1/clips/user/ — ①이 바뀌었을 때의 대안
@@ -283,7 +364,6 @@ async function igFetchViaDom(username, amount) {
 
 async function crawlInstagramUser(w, username, amount, progress) {
   progress({ stage: 'open', target: username, message: `@${username} 릴스 페이지 여는 중` });
-  await run(w.tabId, clearSocialCaptures).catch(() => {});
   await navigate(w, `https://www.instagram.com/${encodeURIComponent(username)}/reels/`);
   await sleep(rand(2500, 4000));
 
@@ -310,37 +390,65 @@ async function crawlInstagramUser(w, username, amount, progress) {
     if (st && st.notFound) throw new Error(`계정을 찾을 수 없습니다 (입력값: "${username}"). Instagram 사용자 이름(주소의 instagram.com/ 뒤 부분)이 맞는지 확인하세요.`);
   }
 
-  // 1순위: 내부 API
-  progress({ stage: 'api', target: username, message: `@${username} 내부 API로 수집 중` });
+  // 1순위: 페이지가 스스로 받은 데이터 (첫 화면 + 스크롤로 추가 로딩)
+  progress({ stage: 'page', target: username, message: `@${username} 릴스 탭에서 수집 중` });
+  const byCode = new Map();
+  const order = [];
+  const gridCodes = new Map();
+  let stall = 0, info = null, prevGrid = 0;
+  for (let i = 0; i < 15; i++) {
+    info = await run(w.tabId, igCollectFromPage).catch(() => null);
+    if (!info) break;
+    const before = byCode.size;
+    for (const r of info.reels) { if (!byCode.has(r.code)) order.push(r.code); byCode.set(r.code, { ...(byCode.get(r.code) || {}), ...r }); }
+    for (const g of info.grid) gridCodes.set(g.code, g);
+    // 그리드에 보이는 순서(최신순)를 우선
+    const ready = [...gridCodes.keys()].filter((c) => byCode.has(c)).length;
+    if (ready >= amount || (byCode.size >= amount && !gridCodes.size)) break;
+    stall = byCode.size === before && gridCodes.size <= prevGrid ? stall + 1 : 0;
+    prevGrid = gridCodes.size;
+    if (stall >= 3) break;
+    await run(w.tabId, scrollDown, [2400]).catch(() => {});
+    await sleep(rand(1800, 2800));
+  }
+  if (byCode.size) {
+    const codes = [...gridCodes.keys()].filter((c) => byCode.has(c));
+    for (const c of order) if (!codes.includes(c)) codes.push(c);
+    const reels = codes.slice(0, amount).map((c) => {
+      const r = byCode.get(c);
+      const g = gridCodes.get(c);
+      if (g && !r.view_count) r.view_count = g.view_count;
+      return r;
+    });
+    return { reels, method: 'page' };
+  }
+
+  // 2순위: 내부 API 직접 호출 (페이지 데이터가 비었을 때만)
+  progress({ stage: 'api', target: username, message: `@${username} 페이지 데이터가 없어 내부 API로 시도 중` });
   const api = await run(w.tabId, igFetchViaApi, [username, amount]).catch((e) => ({ ok: false, error: String(e) }));
   if (api && api.ok) return { reels: api.reels, method: api.method || 'api' };
-  // 차단 신호면 다른 방식으로 넘어가지 않고 즉시 중단 (요청을 더 보내면 밴 위험이 커짐)
   const igMsg = String((api && api.message) || '');
-  if (api && (api.status === 429 || api.status === 401 || api.status === 403 ||
-      /checkpoint|challenge|wait a few minutes|feedback_required|login_required|spam/i.test(igMsg))) {
+  // 401 = 로그인·세션 문제인 경우가 대부분 → 쿨다운 없이 로그인 안내 후 화면 파싱으로 넘어간다
+  const apiErr = (api && api.error) || '?';
+  const needLogin = api && (api.status === 401 || /login_required|require_login/i.test(igMsg));
+  // 진짜 차단 신호(429·403·checkpoint)만 쿨다운
+  if (api && (api.status === 429 || api.status === 403 || /checkpoint|challenge|feedback_required|spam/i.test(igMsg))) {
     throw new Guard.BlockedError('instagram', `Instagram API ${api.status || ''} ${igMsg}`.trim());
   }
-  const apiErr = (api && api.error) || '?';
 
-  // 2순위: 페이지가 받은 응답
-  progress({ stage: 'captures', target: username, message: `@${username} API 실패(${apiErr}), 페이지 응답에서 추출 중` });
-  let caps = [];
-  for (let i = 0; i < 4; i++) {
-    caps = (await run(w.tabId, igExtractFromCaptures).catch(() => [])) || [];
-    if (caps.length >= amount) break;
-    await run(w.tabId, scrollDown, [2200]).catch(() => {});
-    await sleep(rand(1500, 2200));
+  // 그리드에서 릴스 링크만이라도 찾았으면 메타 정보로 보완 (아래 DOM 단계)
+  if (needLogin && !gridCodes.size) {
+    await surfaceWindow(w);
+    throw new Guard.BlockedError('instagram', `Instagram이 요청을 거부했습니다(401). 이 크롬에서 instagram.com 에 로그인되어 있는지 확인하고, 로그아웃 상태라면 로그인한 뒤 다시 시도하세요.${igMsg ? ` (${igMsg})` : ''}`, { strike: false });
   }
-  if (caps.length) return { reels: caps.slice(0, amount), method: 'captures' };
-
   // 3순위: DOM
   // 최후 수단: 화면 파싱은 무한 스크롤이 필요해서 백그라운드 탭에선 멈출 수 있으므로 이때만 탭을 앞으로 띄운다
-  progress({ stage: 'dom', target: username, message: `@${username} API가 막혀 화면 파싱으로 수집합니다 (이 경우만 탭이 앞으로 뜹니다)` });
+  progress({ stage: 'dom', target: username, message: `@${username} 화면 파싱으로 수집합니다` });
   await surfaceWindow(w);
   const dom = (await run(w.tabId, igFetchViaDom, [username, amount])) || [];
   if (!dom.length) {
     const st2 = await run(w.tabId, igPageState).catch(() => null);
-    throw new Error(`릴스를 가져오지 못했습니다. 진단: API ${apiErr} · 페이지 "${(st2 && st2.title) || '?'}" · 릴스 링크 ${(st2 && st2.links) || 0}개${st2 && st2.loginWall ? ' · 로그인 필요' : ''}`);
+    throw new Error(`릴스를 가져오지 못했습니다. 진단: 페이지데이터 ${info ? `ssr ${info.ssr}·응답 ${info.captures}개` : '없음'} · API ${apiErr} · 페이지 "${(st2 && st2.title) || '?'}" · 릴스 링크 ${(st2 && st2.links) || 0}개${st2 && st2.loginWall ? ' · 로그인 필요' : ''}${needLogin ? ' · 401(로그인 확인 필요)' : ''}`);
   }
   return { reels: dom, method: 'dom' };
 }
@@ -361,7 +469,7 @@ async function crawlInstagram(payload, progress) {
       keyOf: (u) => `${u.toLowerCase()}:${amount}`,
       failResult: fail,
       worker: async (u) => {
-        if (!w) { w = await openWorkWindow('about:blank'); }
+        if (!w) { w = await openWorkWindow('about:blank', { window: true }); }
         const { reels, method } = await crawlInstagramUser(w, u, amount, progress);
         const list = reels.map((r) => ({ username: u, url: `https://www.instagram.com/reel/${r.code}/`, ...r }));
         const n = list.length;
