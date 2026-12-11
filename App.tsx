@@ -71,7 +71,7 @@ import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInst
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
 import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
-import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators } from './services/firebaseService';
+import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators, subscribeCreatorStats, CreatorStat, normalizeCreator } from './services/firebaseService';
 
 type TabType = 'channel-config' | 'video-config' | 'ad-config' | 'dashboard' | 'live-config' | 'relationship-config' | 'instagram-config' | 'tiktok-config' | 'install' | 'system-log' | 'creator';
 type ResultTab = 'table' | 'chart' | 'raw';
@@ -138,7 +138,10 @@ const App: React.FC = () => {
 
   // ── Creator 상태 ─────────────────────────────────────────────────────────────
   const [creators, setCreators] = useState<Creator[]>(() => {
-    try { return JSON.parse(localStorage.getItem('tubemetric-creators') ?? '[]'); } catch { return []; }
+    try {
+      const list = JSON.parse(localStorage.getItem('tubemetric-creators') ?? '[]');
+      return Array.isArray(list) ? list.map((c: any) => normalizeCreator(c)) : [];
+    } catch { return []; }
   });
   const [creatorForm, setCreatorForm] = useState<Partial<Creator> | null>(null);
   // 폼 내 배열 필드용 draft
@@ -147,10 +150,20 @@ const App: React.FC = () => {
   // Creator 탭 소속 필터 (전체 / 패러블 / 외부 / 미분류)
   const [creatorAffFilter, setCreatorAffFilter] = useState<'all' | CreatorAffiliation | 'none'>('all');
 
+  // Creator 탭 정렬 (등록순 / 가나다순 / 유튜브 구독자순)
+  const [creatorSort, setCreatorSort] = useState<'default' | 'name' | 'subscribers'>(
+    () => (localStorage.getItem('tubemetric-creator-sort') as any) || 'default',
+  );
+  useEffect(() => { localStorage.setItem('tubemetric-creator-sort', creatorSort); }, [creatorSort]);
+  // 주간 YouTube 구독자 수 (Firestore creator-stats)
+  const [creatorStats, setCreatorStats] = useState<Record<string, CreatorStat>>({});
+  const [creatorStatsUpdatedAt, setCreatorStatsUpdatedAt] = useState<string | undefined>();
+
   // Firebase 실시간 구독
   useEffect(() => {
     const unsub = subscribeCreators(setCreators);
-    return unsub;
+    const unsubStats = subscribeCreatorStats((s, at) => { setCreatorStats(s); setCreatorStatsUpdatedAt(at); });
+    return () => { unsub(); unsubStats(); };
   }, []);
 
   const openCreatorForm = (c?: Creator) => {
@@ -4542,7 +4555,11 @@ const App: React.FC = () => {
                 const opts: ['all' | CreatorAffiliation | 'none', string][] = [
                   ['all', '전체'], ['parable', '패러블'], ['external', '외부'], ['none', '미분류'],
                 ];
+                const sortOpts: ['default' | 'name' | 'subscribers', string][] = [
+                  ['default', '등록순'], ['name', '가나다순'], ['subscribers', '유튜브 구독자순'],
+                ];
                 return (
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="flex items-center gap-1.5">
                     {opts.map(([v, label]) => {
                       const on = creatorAffFilter === v;
@@ -4560,6 +4577,25 @@ const App: React.FC = () => {
                       );
                     })}
                   </div>
+                  <div className="flex items-center gap-2">
+                    {creatorSort === 'subscribers' && (
+                      <span className="text-[11px] text-[#a0a0b8]">
+                        {creatorStatsUpdatedAt
+                          ? `구독자 기준: ${new Date(creatorStatsUpdatedAt).toLocaleDateString('ko-KR')} (매주 월 00시 갱신)`
+                          : '구독자 데이터 없음 (매주 월 00시 수집)'}
+                      </span>
+                    )}
+                    <div className="flex items-center gap-1 p-1 bg-[#f0f0f8] rounded-lg">
+                      {sortOpts.map(([v, label]) => (
+                        <button
+                          key={v}
+                          onClick={() => setCreatorSort(v)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${creatorSort === v ? 'bg-white text-violet-600 shadow-sm' : 'text-[#8888a8] hover:text-[#4a4a6a]'}`}
+                        >{label}</button>
+                      ))}
+                    </div>
+                  </div>
+                  </div>
                 );
               })()}
 
@@ -4575,12 +4611,34 @@ const App: React.FC = () => {
                     <Plus size={14} /> 지금 추가하기
                   </button>
                 </div>
-              ) : (
+              ) : (() => {
+                // 가나다순: 한글 이름 먼저(가나다), 그다음 영문·숫자 등
+                const nameKey = (n: string) => (/^[\uAC00-\uD7A3\u3131-\u318E]/.test(n.trim()) ? 0 : 1);
+                const byName = (a: Creator, b: Creator) =>
+                  nameKey(a.name) - nameKey(b.name) || a.name.localeCompare(b.name, 'ko', { sensitivity: 'base', numeric: true });
+                const subs = (c: Creator) => creatorStats[c.id]?.youtubeSubscribers ?? null;
+                const visible = creators
+                  .filter(c => creatorAffFilter === 'all'
+                    || (creatorAffFilter === 'none' ? !c.affiliation : c.affiliation === creatorAffFilter));
+                if (creatorSort === 'name') visible.sort(byName);
+                else if (creatorSort === 'subscribers') visible.sort((a, b) => {
+                  const sa = subs(a), sb = subs(b);
+                  if (sa == null && sb == null) return byName(a, b);
+                  if (sa == null) return 1;
+                  if (sb == null) return -1;
+                  return sb - sa || byName(a, b);
+                });
+                const fmtSubs = (n: number) => n >= 1e8 ? `${(n / 1e8).toFixed(1).replace(/\.0$/, '')}억`
+                  : n >= 1e4 ? `${(n / 1e4).toFixed(n >= 1e6 ? 0 : 1).replace(/\.0$/, '')}만`
+                  : n.toLocaleString();
+                if (visible.length === 0) return (
+                  <div className="bg-white border border-[#e4e5f0] rounded-2xl py-12 text-center text-[13px] text-[#8888a8]">
+                    이 조건에 맞는 크리에이터가 없습니다
+                  </div>
+                );
+                return (
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-3">
-                  {creators
-                    .filter(c => creatorAffFilter === 'all'
-                      || (creatorAffFilter === 'none' ? !c.affiliation : c.affiliation === creatorAffFilter))
-                    .map(c => (
+                  {visible.map(c => (
                     <div key={c.id} className="group relative bg-white border border-[#e4e5f0] rounded-xl p-3 flex flex-col items-center gap-2 hover:border-violet-300 hover:shadow-sm transition-all">
                       {/* 썸네일 */}
                       {c.thumbnailUrl ? (
@@ -4592,6 +4650,10 @@ const App: React.FC = () => {
                       )}
                       {/* 이름 */}
                       <span className="text-[11px] font-semibold text-[#1a1a2e] text-center line-clamp-2 leading-tight w-full">{c.name}</span>
+                      {/* 유튜브 구독자 (주간 저장값) */}
+                      {subs(c) != null && (
+                        <span className="text-[10px] text-[#8888a8] leading-none" title="YouTube 구독자 (모든 채널 합계 · 매주 월요일 갱신)">구독자 {fmtSubs(subs(c)!)}</span>
+                      )}
                       {/* 소속 배지 */}
                       {c.affiliation && (
                         <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold leading-none ${
@@ -4620,7 +4682,8 @@ const App: React.FC = () => {
                     </div>
                   ))}
                 </div>
-              )}
+                );
+              })()}
 
               {/* 안내 배너 */}
               {creators.length > 0 && (

@@ -1,0 +1,35 @@
+name: Weekly YouTube Subscribers
+
+# 매주 월요일 00:00 KST(= 일요일 15:00 UTC)에 크리에이터별 YouTube 구독자 수를 수집해 Firestore에 저장합니다.
+# ※ schedule 은 GitHub 규칙상 기본 브랜치(main)에 있을 때만 동작합니다.
+#   테스트 브랜치(test/softc)에서는 아래 push 트리거로 스크립트·워크플로를 바꿀 때마다 한 번 실행됩니다.
+on:
+  schedule:
+    - cron: '0 15 * * 0'
+  workflow_dispatch:
+  push:
+    branches: [test/softc]
+    paths:
+      - 'scripts/update-youtube-subscribers.mjs'
+      - '.github/workflows/weekly-youtube-subscribers.yml'
+
+concurrency:
+  group: weekly-youtube-subscribers
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 구독자 수 수집 → Firestore 저장
+        env:
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: node scripts/update-youtube-subscribers.mjs
