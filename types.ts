@@ -48,6 +48,8 @@ export interface AdVideoDetail extends VideoDetail {
 }
 
 export interface ChannelResult {
+  /** 분석 조건 (분석 기간만 켠 경우 dateOnly=true → 기간 내 영상 수 = 숏폼/롱폼 개수) */
+  periodScope?: { period: string; label: string; useDateFilter: boolean; useCountFilter: boolean; dateOnly: boolean };
   channelId: string;
   channelName: string;
   thumbnail: string;

@@ -567,7 +567,15 @@ const App: React.FC = () => {
     setChannelResultTab('table');
     setDashboardSubTab('channel');
 
+    const periodScope = {
+      period,
+      label: periodLabels[period],
+      useDateFilter,
+      useCountFilter: useGlobalCountFilter,
+      dateOnly: useDateFilter && !useGlobalCountFilter,
+    };
     const initialResults: ChannelResult[] = inputs.map((input) => ({
+      periodScope,
       channelId: input,
       channelName: '데이터 수집 중...',
       thumbnail: '',
@@ -1156,6 +1164,7 @@ const App: React.FC = () => {
         '구독자 수': parseInt(r.subscriberCount, 10) || 0,
         '상태': r.status === 'completed' ? '완료' : r.status === 'error' ? `오류: ${r.error}` : '대기',
 
+        '분석 기간': r.periodScope?.useDateFilter ? `${r.periodScope.label} 이내` : '제한 없음',
         '[숏폼] 분석 개수': r.shortsCountFound,
         '[숏폼] 조회수 평균': r.avgShortsViews,
         '[숏폼] 조회수 중앙값': r.medianShortsViews ?? 0,
@@ -4478,14 +4487,17 @@ const App: React.FC = () => {
                 const done = channelResults.filter(r => r.status === 'completed');
                 const avgS = done.length > 0 ? Math.round(done.reduce((s,r)=>s+r.avgShortsViews,0)/done.length) : 0;
                 const avgL = done.length > 0 ? Math.round(done.reduce((s,r)=>s+r.avgLongViews,0)/done.length) : 0;
-                const totalVids = done.reduce((s,r)=>s+r.shortsCountFound+r.longCountFound,0);
+                const totalS = done.reduce((s,r)=>s+r.shortsCountFound,0);
+                const totalL = done.reduce((s,r)=>s+r.longCountFound,0);
+                const totalVids = totalS + totalL;
+                const scope = channelResults[0]?.periodScope;
                 return (
                   <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     {[
                       { label: '완료 채널', value: done.length, sub: `전체 ${channelResults.length}개`, icon: Users, color: 'text-violet-600' },
                       { label: 'Shorts 평균 조회', value: avgS > 0 ? avgS.toLocaleString() : '—', sub: '완료 채널 기준', icon: Radio, color: 'text-violet-600' },
                       { label: 'Longform 평균 조회', value: avgL > 0 ? avgL.toLocaleString() : '—', sub: '완료 채널 기준', icon: MonitorPlay, color: 'text-[#1a1a2e]' },
-                      { label: '총 수집 영상', value: totalVids.toLocaleString(), sub: '쇼츠 + 롱폼 합계', icon: Video, color: 'text-[#1a1a2e]' },
+                      { label: scope?.dateOnly ? `${scope.label} 내 수집 영상` : '총 수집 영상', value: totalVids.toLocaleString(), sub: `숏폼 ${totalS.toLocaleString()} · 롱폼 ${totalL.toLocaleString()}`, icon: Video, color: 'text-[#1a1a2e]' },
                     ].map((kpi, i) => (
                       <div key={i} className="bg-white border border-[#e0e1ef] rounded-xl p-4 space-y-2">
                         <div className="flex items-center justify-between">
@@ -4696,11 +4708,11 @@ const App: React.FC = () => {
                                 </td>
                                 <td className="px-6 py-4 text-right">
                                   <div className="text-base font-semibold text-violet-600">{r.avgShortsViews.toLocaleString()}</div>
-                                  <div className="text-[13px] text-[#5a5a7a] mt-1">{r.shortsCountFound} Shorts</div>
+                                  <div className="text-[13px] text-[#5a5a7a] mt-1">{r.periodScope?.dateOnly ? <>{r.periodScope.label} 내 숏폼 <b className="text-violet-600">{r.shortsCountFound}</b>개</> : <>{r.shortsCountFound} Shorts</>}</div>
                                 </td>
                                 <td className="px-6 py-4 text-right">
                                   <div className="text-base font-semibold text-[#1a1a2e]">{r.avgLongViews.toLocaleString()}</div>
-                                  <div className="text-[13px] text-[#5a5a7a] mt-1">{r.longCountFound} Videos</div>
+                                  <div className="text-[13px] text-[#5a5a7a] mt-1">{r.periodScope?.dateOnly ? <>{r.periodScope.label} 내 롱폼 <b className="text-[#1a1a2e]">{r.longCountFound}</b>개</> : <>{r.longCountFound} Videos</>}</div>
                                 </td>
                                 <td className="px-6 py-4 text-center">
                                   <button
