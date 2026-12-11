@@ -3,6 +3,7 @@ name: Weekly YouTube Subscribers
 # 매주 월요일 00:00 KST(= 일요일 15:00 UTC)에 크리에이터별 YouTube 구독자 수를 수집해 Firestore에 저장합니다.
 # ※ schedule 은 GitHub 규칙상 기본 브랜치(main)에 있을 때만 동작합니다.
 #   테스트 브랜치(test/softc)에서는 아래 push 트리거로 스크립트·워크플로를 바꿀 때마다 한 번 실행됩니다.
+#   수동 실행: Actions 탭 → Weekly YouTube Subscribers → Run workflow
 on:
   schedule:
     - cron: '0 15 * * 0'
