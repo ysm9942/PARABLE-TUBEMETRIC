@@ -1,4 +1,4 @@
-// TubeMetric SoftC 수집기 — background service worker
+// TubeMetric 수집기 — background service worker (softc.one 라이브 지표 · Instagram · TikTok)
 //
 // 대시보드(bridge.js)에서 port 로 { action: 'crawlStreams', payload } 를 받으면
 // 사용자의 실제 크롬에서 softc.one 탭을 열고, 기존 softc_server.py(undetected_chromedriver)와
@@ -317,9 +317,12 @@ chrome.runtime.onConnect.addListener((port) => {
 
   port.onMessage.addListener(async (msg) => {
     try {
+      const progress = (p) => send({ type: 'progress', data: p });
+      const social = self.SOCIAL_HANDLERS || {};
       if (msg.action === 'crawlStreams') {
-        const data = await crawlStreams(msg.payload || {}, (p) => send({ type: 'progress', data: p }));
-        send({ type: 'result', data });
+        send({ type: 'result', data: await crawlStreams(msg.payload || {}, progress) });
+      } else if (social[msg.action]) {
+        send({ type: 'result', data: await social[msg.action](msg.payload || {}, progress) });
       } else {
         send({ type: 'error', error: `알 수 없는 요청: ${msg.action}` });
       }
@@ -330,3 +333,6 @@ chrome.runtime.onConnect.addListener((port) => {
     }
   });
 });
+
+// Instagram / TikTok 수집 (social.js)
+importScripts('social.js');

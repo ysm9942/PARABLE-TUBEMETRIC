@@ -1,0 +1,416 @@
+// Instagram 릴스 / TikTok 영상 수집 (background.js 에서 importScripts 로 불러옴)
+//
+// 공통 원칙
+// - 사용자의 실제 크롬(이미 로그인된 세션)에서 사이트를 연다. undetected_chromedriver 불필요.
+// - 1순위: 사이트 자체가 호출하는 API 응답(hook_social.js 가 기록)이나, 같은 출처 fetch 로 받은 JSON.
+// - 2순위: 기존 Python 스크래퍼와 같은 DOM 파싱.
+// - 수집 창은 별도 창으로 열고(포커스 X), 진행이 막히면 앞으로 띄운다.
+//   (숨겨진 탭은 무한 스크롤이 동작하지 않을 수 있기 때문)
+
+/* global sleep, rand, run, waitTabComplete */
+
+async function openWorkWindow(url) {
+  const win = await chrome.windows.create({ url, focused: false, type: 'normal', width: 1280, height: 900 });
+  return { windowId: win.id, tabId: win.tabs[0].id };
+}
+
+async function surfaceWindow(w) {
+  try {
+    await chrome.windows.update(w.windowId, { focused: true, state: 'normal' });
+    await chrome.tabs.update(w.tabId, { active: true });
+  } catch (_) {}
+}
+
+async function navigate(w, url) {
+  await chrome.tabs.update(w.tabId, { url });
+  await sleep(500);
+  await waitTabComplete(w.tabId);
+}
+
+function clearSocialCaptures() {
+  if (window.__SOCIAL_CAPTURES__) window.__SOCIAL_CAPTURES__.length = 0;
+  return true;
+}
+
+function scrollDown(px) {
+  window.scrollBy(0, px || 1800);
+  return { y: window.scrollY, h: document.body.scrollHeight };
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// Instagram
+// ══════════════════════════════════════════════════════════════════════════
+
+function igPageState() {
+  const path = location.pathname;
+  const body = (document.body && document.body.innerText) || '';
+  const loginWall =
+    path.startsWith('/accounts/login') ||
+    !!document.querySelector('input[name="username"][type="text"], input[name="password"]');
+  const notFound = /죄송합니다\. 페이지를 사용할 수 없습니다|Sorry, this page isn't available/i.test(body.slice(0, 3000));
+  const challenge = path.startsWith('/challenge') || path.startsWith('/accounts/suspended');
+  return { path, loginWall, notFound, challenge, links: document.querySelectorAll("a[href*='/reel/']").length };
+}
+
+// 1순위: Instagram 웹이 쓰는 내부 API 를 같은 출처에서 호출 (로그인 쿠키 자동 포함)
+async function igFetchViaApi(username, amount) {
+  const APP_ID = '936619743392459';
+  const csrf = (document.cookie.match(/(?:^|; )csrftoken=([^;]+)/) || [])[1] || '';
+  const H = { 'x-ig-app-id': APP_ID, 'x-requested-with': 'XMLHttpRequest', 'x-csrftoken': csrf };
+  const out = { ok: false, reels: [], step: '' };
+  try {
+    out.step = 'profile';
+    const pr = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, { headers: H, credentials: 'include' });
+    if (!pr.ok) { out.error = `profile ${pr.status}`; return out; }
+    const pj = await pr.json();
+    const user = pj && pj.data && pj.data.user;
+    if (!user || !user.id) { out.error = 'no user id'; return out; }
+    out.userId = user.id;
+
+    out.step = 'clips';
+    let maxId = '';
+    for (let page = 0; page < 10 && out.reels.length < amount; page++) {
+      const body = new URLSearchParams({ target_user_id: user.id, page_size: '12', include_feed_video: 'true' });
+      if (maxId) body.set('max_id', maxId);
+      const r = await fetch('/api/v1/clips/user/', {
+        method: 'POST', credentials: 'include',
+        headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      });
+      if (!r.ok) { out.error = `clips ${r.status}`; break; }
+      const j = await r.json();
+      for (const it of j.items || []) {
+        const m = it.media || it;
+        if (!m || !m.code) continue;
+        out.reels.push({
+          media_pk: String(m.pk || m.id || ''),
+          code: m.code,
+          caption_text: (m.caption && m.caption.text) || '',
+          taken_at: m.taken_at ? new Date(m.taken_at * 1000).toISOString() : '',
+          like_count: m.like_count || 0,
+          comment_count: m.comment_count || 0,
+          view_count: m.play_count || m.ig_play_count || m.view_count || m.video_view_count || 0,
+          thumbnail_url: (m.image_versions2 && m.image_versions2.candidates && m.image_versions2.candidates[0] && m.image_versions2.candidates[0].url) || '',
+        });
+        if (out.reels.length >= amount) break;
+      }
+      const pi = j.paging_info || {};
+      if (!pi.more_available || !pi.max_id) break;
+      maxId = pi.max_id;
+      await new Promise((res) => setTimeout(res, 800 + Math.random() * 800));
+    }
+    out.ok = out.reels.length > 0;
+  } catch (e) {
+    out.error = String(e && e.message || e);
+  }
+  return out;
+}
+
+// 2순위: 페이지가 스스로 받은 GraphQL/API 응답에서 미디어 객체를 찾는다
+function igExtractFromCaptures() {
+  const caps = window.__SOCIAL_CAPTURES__ || [];
+  const found = new Map();
+  const visit = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 25) return;
+    if (Array.isArray(o)) { for (const v of o) visit(v, depth + 1); return; }
+    if (typeof o.code === 'string' && ('like_count' in o || 'play_count' in o || 'ig_play_count' in o)) {
+      if (!found.has(o.code)) {
+        const cands = o.image_versions2 && o.image_versions2.candidates;
+        found.set(o.code, {
+          media_pk: String(o.pk || o.id || ''),
+          code: o.code,
+          caption_text: (o.caption && o.caption.text) || '',
+          taken_at: o.taken_at ? new Date(o.taken_at * 1000).toISOString() : '',
+          like_count: o.like_count || 0,
+          comment_count: o.comment_count || 0,
+          view_count: o.play_count || o.ig_play_count || o.view_count || o.video_view_count || 0,
+          thumbnail_url: (cands && cands[0] && cands[0].url) || '',
+        });
+      }
+    }
+    for (const k in o) visit(o[k], depth + 1);
+  };
+  for (const c of caps) {
+    // GraphQL 응답은 여러 JSON 이 줄바꿈으로 이어질 수 있다
+    for (const part of String(c.body).split(/\n(?=\{)/)) {
+      try { visit(JSON.parse(part), 0); } catch (_) {}
+    }
+  }
+  return [...found.values()];
+}
+
+// 3순위: 기존 instagram_scraper.py 와 같은 DOM 파싱 + 릴스 페이지 메타 태그
+async function igFetchViaDom(username, amount) {
+  const parseNum = (text) => {
+    const t = String(text || '').trim().replace(/[,\s]/g, '');
+    const m = t.match(/^([\d.]+)([만억천KkMm]?)$/);
+    if (!m) { const d = t.replace(/\D/g, ''); return d ? parseInt(d, 10) : 0; }
+    let n = parseFloat(m[1]);
+    const u = m[2];
+    if (u === '만') n *= 1e4; else if (u === '억') n *= 1e8; else if (u === '천' || /k/i.test(u)) n *= 1e3; else if (/m/i.test(u)) n *= 1e6;
+    return Math.round(n);
+  };
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const seen = new Map();
+  let stall = 0;
+  while (seen.size < amount && stall < 5) {
+    const before = seen.size;
+    for (const a of document.querySelectorAll("a[href*='/reel/']")) {
+      const m = (a.getAttribute('href') || '').match(/\/reel\/([A-Za-z0-9_-]+)/);
+      if (!m || seen.has(m[1])) continue;
+      const spans = [...a.querySelectorAll('span')].map((s) => (s.textContent || '').trim()).filter((t) => /^[\d.,]+[만억천KkMm]?$/.test(t));
+      const img = a.querySelector('img');
+      seen.set(m[1], { code: m[1], view_count: spans.length ? parseNum(spans[0]) : 0, thumbnail_url: img ? (img.currentSrc || img.src || '') : '' });
+      if (seen.size >= amount) break;
+    }
+    stall = seen.size === before ? stall + 1 : 0;
+    if (seen.size < amount) { window.scrollTo(0, document.body.scrollHeight); await sleepMs(1500 + Math.random() * 500); }
+  }
+
+  const MONTHS = { january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12 };
+  const reels = [];
+  for (const r of seen.values()) {
+    let caption = '', takenAt = '', likes = 0, comments = 0;
+    try {
+      const html = await (await fetch(`/reel/${r.code}/`, { credentials: 'include' })).text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      caption = (doc.querySelector('meta[property="og:title"]') || {}).content || '';
+      const desc = (doc.querySelector('meta[name="description"]') || doc.querySelector('meta[property="og:description"]') || {}).content || '';
+      // 영어: "8,565 likes, 189 comments - user - December 10, 2024: ..."
+      // 한국어: "좋아요 8,565개, 댓글 189개 - user - 2024년 12월 10일: ..."
+      const lk = desc.match(/([\d.,]+[KkMm만천]?)\s*likes?/i) || desc.match(/좋아요\s*([\d.,]+[만천]?)\s*개/);
+      const cm = desc.match(/([\d.,]+[KkMm만천]?)\s*comments?/i) || desc.match(/댓글\s*([\d.,]+[만천]?)\s*개/);
+      if (lk) likes = parseNum(lk[1]);
+      if (cm) comments = parseNum(cm[1]);
+      const de = desc.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})/i);
+      const dk = desc.match(/(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/);
+      if (de) takenAt = `${de[3]}-${String(MONTHS[de[1].toLowerCase()]).padStart(2, '0')}-${de[2].padStart(2, '0')}T00:00:00Z`;
+      else if (dk) takenAt = `${dk[1]}-${dk[2].padStart(2, '0')}-${dk[3].padStart(2, '0')}T00:00:00Z`;
+    } catch (_) {}
+    reels.push({ media_pk: '', code: r.code, caption_text: caption, taken_at: takenAt, like_count: likes, comment_count: comments, view_count: r.view_count, thumbnail_url: r.thumbnail_url });
+    await sleepMs(700 + Math.random() * 700);
+  }
+  return reels;
+}
+
+async function crawlInstagramUser(w, username, amount, progress) {
+  progress({ stage: 'open', target: username, message: `@${username} 릴스 페이지 여는 중` });
+  await run(w.tabId, clearSocialCaptures).catch(() => {});
+  await navigate(w, `https://www.instagram.com/${encodeURIComponent(username)}/reels/`);
+  await sleep(rand(2500, 4000));
+
+  let st = await run(w.tabId, igPageState).catch(() => null);
+  if (st && (st.loginWall || st.challenge)) {
+    await surfaceWindow(w);
+    progress({ stage: 'login', target: username, message: 'Instagram 로그인이 필요합니다. 열린 창에서 로그인해 주세요. (최대 2분 대기)' });
+    const start = Date.now();
+    while (Date.now() - start < 120000) {
+      await sleep(3000);
+      st = await run(w.tabId, igPageState).catch(() => null);
+      if (st && !st.loginWall && !st.challenge) break;
+    }
+    if (!st || st.loginWall || st.challenge) throw new Error('Instagram 로그인이 필요합니다. 크롬에서 instagram.com 에 로그인한 뒤 다시 시도하세요.');
+    await navigate(w, `https://www.instagram.com/${encodeURIComponent(username)}/reels/`);
+    await sleep(rand(2500, 4000));
+  }
+  if (st && st.notFound) throw new Error('계정을 찾을 수 없습니다.');
+
+  // 1순위: 내부 API
+  progress({ stage: 'api', target: username, message: `@${username} 내부 API로 수집 중` });
+  const api = await run(w.tabId, igFetchViaApi, [username, amount]).catch((e) => ({ ok: false, error: String(e) }));
+  if (api && api.ok) return { reels: api.reels, method: 'api' };
+
+  // 2순위: 페이지가 받은 응답
+  progress({ stage: 'captures', target: username, message: `@${username} API 실패(${(api && api.error) || '?'}), 페이지 응답에서 추출 중` });
+  let caps = [];
+  for (let i = 0; i < 8; i++) {
+    caps = (await run(w.tabId, igExtractFromCaptures).catch(() => [])) || [];
+    if (caps.length >= amount) break;
+    await run(w.tabId, scrollDown, [2200]).catch(() => {});
+    await sleep(rand(1500, 2200));
+    if (i === 3 && caps.length === 0) await surfaceWindow(w);
+  }
+  if (caps.length) return { reels: caps.slice(0, amount), method: 'captures' };
+
+  // 3순위: DOM
+  progress({ stage: 'dom', target: username, message: `@${username} 화면 파싱으로 수집 중 (릴스마다 메타 정보 조회)` });
+  await surfaceWindow(w);
+  const dom = (await run(w.tabId, igFetchViaDom, [username, amount])) || [];
+  return { reels: dom, method: 'dom' };
+}
+
+async function crawlInstagram(payload, progress) {
+  const usernames = (payload.usernames || []).map((u) => String(u).replace(/^@/, '').trim()).filter(Boolean);
+  const amount = Math.max(1, Math.min(100, payload.amount || 10));
+  if (!usernames.length) throw new Error('계정이 없습니다.');
+  const w = await openWorkWindow('https://www.instagram.com/');
+  await waitTabComplete(w.tabId);
+  const results = [];
+  try {
+    for (let i = 0; i < usernames.length; i++) {
+      const u = usernames[i];
+      if (i > 0) await sleep(rand(3000, 6000));
+      progress({ stage: 'target', index: i, total: usernames.length, target: u, message: `[${i + 1}/${usernames.length}] @${u}` });
+      try {
+        const { reels, method } = await crawlInstagramUser(w, u, amount, progress);
+        const list = reels.map((r) => ({ username: u, url: `https://www.instagram.com/reel/${r.code}/`, ...r }));
+        const n = list.length;
+        const avg = (k) => (n ? Math.round(list.reduce((s, r) => s + (r[k] || 0), 0) / n) : 0);
+        results.push({ username: u, reelCount: n, avgViews: avg('view_count'), avgLikes: avg('like_count'), avgComments: avg('comment_count'), scrapedAt: new Date().toISOString(), reels: list, method });
+      } catch (e) {
+        results.push({ username: u, reelCount: 0, avgViews: 0, avgLikes: 0, avgComments: 0, scrapedAt: new Date().toISOString(), reels: [], error: String(e && e.message || e) });
+      }
+    }
+  } finally {
+    if (!payload.keepWindow) chrome.windows.remove(w.windowId).catch(() => {});
+  }
+  return { results };
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// TikTok
+// ══════════════════════════════════════════════════════════════════════════
+
+function tkPageState() {
+  const body = (document.body && document.body.innerText) || '';
+  const captcha =
+    !!document.querySelector('#captcha-verify-container, .captcha_verify_container, [id*="captcha"]') ||
+    /Verify to continue|퍼즐을 맞춰|슬라이더를 드래그/i.test(body.slice(0, 3000));
+  const notFound = /Couldn't find this account|계정을 찾을 수 없습니다/i.test(body.slice(0, 3000));
+  return { captcha, notFound, items: document.querySelectorAll('div[data-e2e="user-post-item"]').length };
+}
+
+// 페이지(TikTok 자체 JS, 서명 포함)가 받은 /api/post/item_list 응답에서 영상 추출
+function tkExtractFromCaptures() {
+  const caps = window.__SOCIAL_CAPTURES__ || [];
+  const out = [];
+  const seen = new Set();
+  let hasMore = true;
+  for (const c of caps) {
+    if (!/\/api\/post\/item_list/i.test(c.url)) continue;
+    let j;
+    try { j = JSON.parse(c.body); } catch (_) { continue; }
+    if (typeof j.hasMore === 'boolean') hasMore = j.hasMore;
+    for (const it of j.itemList || []) {
+      if (!it || !it.id || seen.has(it.id)) continue;
+      seen.add(it.id);
+      const s = it.stats || {};
+      const s2 = it.statsV2 || {};
+      const num = (a, b) => Number(a != null ? a : b != null ? b : 0) || 0;
+      const author = (it.author && it.author.uniqueId) || '';
+      const isPhoto = !!(it.imagePost);
+      out.push({
+        id: String(it.id),
+        url: `https://www.tiktok.com/@${author}/${isPhoto ? 'photo' : 'video'}/${it.id}`,
+        title: it.desc || '',
+        viewCount: num(s.playCount, s2.playCount),
+        likeCount: num(s.diggCount, s2.diggCount),
+        commentCount: num(s.commentCount, s2.commentCount),
+        duration: (it.video && it.video.duration) || 0,
+        uploadDate: it.createTime ? new Date(it.createTime * 1000).toISOString().slice(0, 10).replace(/-/g, '') : '',
+        thumbnail: (it.video && (it.video.cover || it.video.originCover)) || '',
+        pinned: !!it.isPinnedItem,
+      });
+    }
+  }
+  return { items: out, hasMore };
+}
+
+// DOM 폴백 (tiktok_scraper.py 의 _fetch_via_browser 와 동일: 조회수만)
+function tkExtractFromDom() {
+  const parseNum = (t) => {
+    t = String(t || '').trim().replace(/,/g, '');
+    const m = t.match(/^([\d.]+)([KMB]?)$/i);
+    if (!m) return parseInt(t.replace(/\D/g, ''), 10) || 0;
+    const mult = { K: 1e3, M: 1e6, B: 1e9 }[m[2].toUpperCase()] || 1;
+    return Math.round(parseFloat(m[1]) * mult);
+  };
+  const out = [];
+  for (const el of document.querySelectorAll('div[data-e2e="user-post-item"]')) {
+    const a = el.querySelector('a[href*="/video/"], a[href*="/photo/"]');
+    if (!a) continue;
+    const badge = el.querySelector('div[data-e2e="video-card-badge"]');
+    const pinned = !!(badge && /고정됨|pinned/i.test(badge.textContent || ''));
+    const m = a.href.match(/\/(video|photo)\/(\d+)/);
+    const sv = el.querySelector('strong[data-e2e="video-views"]');
+    let thumb = '';
+    for (const img of el.querySelectorAll('img')) {
+      const src = img.currentSrc || img.src || '';
+      if (src && src.includes('tiktok') && !src.includes('base64')) { thumb = src; break; }
+    }
+    out.push({ id: m ? m[2] : a.href, url: a.href, title: '', viewCount: parseNum(sv ? sv.textContent : '0'), likeCount: 0, commentCount: 0, duration: 0, uploadDate: '', thumbnail: thumb, pinned });
+  }
+  return out;
+}
+
+async function crawlTikTokUser(w, username, amount, progress) {
+  progress({ stage: 'open', target: username, message: `@${username} 프로필 여는 중` });
+  await run(w.tabId, clearSocialCaptures).catch(() => {});
+  await navigate(w, `https://www.tiktok.com/@${encodeURIComponent(username)}`);
+  await sleep(rand(2500, 3500));
+
+  let surfaced = false;
+  let collected = [];
+  let stall = 0;
+  let lastCount = -1;
+  const maxRounds = Math.max(10, Math.ceil(amount / 8) + 6);
+  for (let round = 0; round < maxRounds; round++) {
+    const st = await run(w.tabId, tkPageState).catch(() => null);
+    if (st && st.notFound) throw new Error('계정을 찾을 수 없습니다.');
+    if (st && st.captcha) {
+      if (!surfaced) { surfaced = true; await surfaceWindow(w); }
+      progress({ stage: 'captcha', target: username, message: 'TikTok 보안 확인(퍼즐)이 떴습니다. 열린 창에서 직접 풀어 주세요.' });
+      await sleep(4000);
+      continue;
+    }
+    const cap = (await run(w.tabId, tkExtractFromCaptures).catch(() => null)) || { items: [], hasMore: true };
+    collected = cap.items.filter((v) => !v.pinned);
+    progress({ stage: 'scroll', target: username, message: `@${username} ${collected.length}개 수집됨` });
+    if (collected.length >= amount || (!cap.hasMore && cap.items.length > 0)) break;
+
+    if (collected.length === lastCount) {
+      stall += 1;
+      if (stall === 2 && !surfaced) { surfaced = true; await surfaceWindow(w); } // 숨겨진 창이면 스크롤 로딩이 멈출 수 있음
+      if (stall >= 4) break;
+    } else stall = 0;
+    lastCount = collected.length;
+    await run(w.tabId, scrollDown, [1800]).catch(() => {});
+    await sleep(rand(1500, 2200));
+  }
+
+  let method = 'api-response';
+  if (!collected.length) {
+    method = 'dom';
+    collected = ((await run(w.tabId, tkExtractFromDom).catch(() => [])) || []).filter((v) => !v.pinned);
+  }
+  return { videos: collected.slice(0, amount).map(({ pinned, ...v }) => v), method };
+}
+
+async function crawlTikTok(payload, progress) {
+  const usernames = (payload.usernames || []).map((u) => String(u).replace(/^@/, '').trim()).filter(Boolean);
+  const amount = Math.max(1, Math.min(100, payload.amount || 20));
+  if (!usernames.length) throw new Error('계정이 없습니다.');
+  const w = await openWorkWindow('https://www.tiktok.com/');
+  await waitTabComplete(w.tabId);
+  await sleep(rand(2000, 3000)); // 메인에서 쿠키(msToken 등) 확보
+  const results = [];
+  try {
+    for (let i = 0; i < usernames.length; i++) {
+      const u = usernames[i];
+      if (i > 0) await sleep(rand(3000, 6000));
+      progress({ stage: 'target', index: i, total: usernames.length, target: u, message: `[${i + 1}/${usernames.length}] @${u}` });
+      try {
+        const { videos, method } = await crawlTikTokUser(w, u, amount, progress);
+        const avgViews = videos.length ? Math.round(videos.reduce((s, v) => s + v.viewCount, 0) / videos.length) : 0;
+        results.push({ username: u, videoCount: videos.length, videos, avgViews, status: videos.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString(), method });
+      } catch (e) {
+        results.push({ username: u, videoCount: 0, videos: [], avgViews: 0, status: 'error', error: String(e && e.message || e), scrapedAt: new Date().toISOString() });
+      }
+    }
+  } finally {
+    if (!payload.keepWindow) chrome.windows.remove(w.windowId).catch(() => {});
+  }
+  return { results };
+}
+
+self.SOCIAL_HANDLERS = { crawlInstagram, crawlTikTok };

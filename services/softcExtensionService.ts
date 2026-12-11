@@ -4,7 +4,8 @@
 //
 // 통신: window.postMessage ↔ 확장의 bridge.js(content script) ↔ background.js
 
-import type { LiveCreatorResult, LiveStreamRecord } from './backendApiService';
+import type { LiveCreatorResult, LiveStreamRecord, TikTokUserResult } from './backendApiService';
+import type { InstagramUserResult } from '../types';
 
 export interface SoftcExtProgress {
   stage?: string;
@@ -14,6 +15,7 @@ export interface SoftcExtProgress {
   page?: number;
   rows?: number;
   message?: string;
+  target?: string;
 }
 
 export interface SoftcApiCapture {
@@ -141,3 +143,57 @@ export const fetchSoftcStreamsViaExtension = (
 /** 설치 안내 링크 (테스트 브랜치) */
 export const SOFTC_EXTENSION_GUIDE_URL = 'https://github.com/ysm9942/PARABLE-TUBEMETRIC/tree/test/softc/softc-extension';
 export const SOFTC_EXTENSION_ZIP_URL = 'https://github.com/ysm9942/PARABLE-TUBEMETRIC/archive/refs/heads/test/softc.zip';
+
+// ── 공통 호출 ────────────────────────────────────────────────────────────────
+const callExtension = <T,>(
+  action: string,
+  payload: any,
+  onProgress?: (p: SoftcExtProgress) => void,
+  timeoutMs = 30 * 60 * 1000,
+): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const id = newId();
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', onMsg);
+      reject(new Error('확장 프로그램 응답 시간 초과'));
+    }, timeoutMs);
+    const onMsg = (ev: MessageEvent) => {
+      const d = ev.data;
+      if (ev.source !== window || !d || d.__softcExtFrom !== 'ext' || d.id !== id) return;
+      if (d.__softcExt === 'progress') { onProgress?.(d as SoftcExtProgress); return; }
+      if (d.__softcExt !== 'res') return;
+      clearTimeout(timer);
+      window.removeEventListener('message', onMsg);
+      if (!d.ok) reject(new Error(d.error || '확장 프로그램 수집 오류'));
+      else resolve(d.data as T);
+    };
+    window.addEventListener('message', onMsg);
+    window.postMessage({ __softcExt: 'req', id, action, payload }, window.location.origin);
+  });
+
+/** 확장 버전이 Instagram/TikTok 을 지원하는지 (0.2.0 이상) */
+export const extSupportsSocial = (version: string | null): boolean => {
+  if (!version) return false;
+  const [a, b] = version.split('.').map(n => parseInt(n, 10) || 0);
+  return a > 0 || b >= 2;
+};
+
+/** Instagram 릴스 수집 (결과 형식은 fetchInstagramReelsLocal 과 동일) */
+export const fetchInstagramViaExtension = async (
+  usernames: string[],
+  amount: number,
+  onProgress?: (p: SoftcExtProgress) => void,
+): Promise<InstagramUserResult[]> => {
+  const data = await callExtension<{ results: InstagramUserResult[] }>('crawlInstagram', { usernames, amount }, onProgress);
+  return data.results || [];
+};
+
+/** TikTok 영상 수집 (결과 형식은 fetchTikTokVideosLocal 과 동일) */
+export const fetchTikTokViaExtension = async (
+  usernames: string[],
+  amount: number,
+  onProgress?: (p: SoftcExtProgress) => void,
+): Promise<TikTokUserResult[]> => {
+  const data = await callExtension<{ results: TikTokUserResult[] }>('crawlTikTok', { usernames, amount }, onProgress);
+  return data.results || [];
+};

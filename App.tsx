@@ -69,7 +69,7 @@ import { getChannelInfo, fetchChannelStats, fetchVideosByIds, AnalysisPeriod, an
 import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator, CreatorAffiliation } from './types';
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
-import { checkSoftcExtension, fetchSoftcStreamsViaExtension, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
+import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
 import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators } from './services/firebaseService';
 
@@ -103,6 +103,10 @@ const App: React.FC = () => {
   const [softcExtVersion, setSoftcExtVersion] = useState<string | null>(null);
   const [liveProgressMsg, setLiveProgressMsg] = useState<string>('');
   const [liveApiCaptures, setLiveApiCaptures] = useState<SoftcApiCapture[]>([]);
+  // Instagram / TikTok 도 확장(0.2.0+)으로 수집 (테스트)
+  const [igProgressMsg, setIgProgressMsg] = useState<string>('');
+  const [tkProgressMsg, setTkProgressMsg] = useState<string>('');
+  const socialExtReady = extSupportsSocial(softcExtVersion);
   const [showSoftcInstallModal, setShowSoftcInstallModal] = useState<boolean>(false);
   const [waitingForSoftcAgent, setWaitingForSoftcAgent] = useState<boolean>(false);
   const [showSoftcGuide, setShowSoftcGuide] = useState<boolean>(false);
@@ -713,6 +717,25 @@ const App: React.FC = () => {
       return;
     }
 
+    // ── 1순위: 크롬 확장(테스트) — 내 크롬의 로그인 세션으로 수집 ──
+    if (socialExtReady) {
+      setIgJobStatus('submitting');
+      setIgProgressMsg('');
+      try {
+        const results = await fetchInstagramViaExtension(igList, igAmount, p => { if (p.message) setIgProgressMsg(p.message); });
+        setIgResults(results);
+        const failed = results.filter(r => r.error);
+        if (failed.length) addSystemLog('error', 'error', `Instagram 수집 실패: ${failed.map(r => `${r.username}: ${r.error}`).join('; ')}`, { location: 'Instagram 릴스 분석(확장)' });
+        if (failed.length === results.length && results.length) { setIgProgressMsg(failed[0].error || ''); setIgJobStatus('error'); }
+        else setIgJobStatus('done');
+      } catch (e: any) {
+        addSystemLog('error', 'error', `Instagram 수집 오류(확장): ${e?.message ?? String(e)}`, { location: 'Instagram 릴스 분석(확장)', os: navigator.platform });
+        setIgProgressMsg(e?.message ?? String(e));
+        setIgJobStatus('error');
+      }
+      return;
+    }
+
     // ── 로컬 에이전트(port 8003) 직접 호출 — softc_server.py와 동일한 패턴 ──
     if (igLocalRunning) {
       setIgJobStatus('submitting');
@@ -792,6 +815,25 @@ const App: React.FC = () => {
   const handleTkRequest = async () => {
     if (!tkList.length) {
       alert('수집할 TikTok 계정을 입력하세요.');
+      return;
+    }
+
+    // ── 1순위: 크롬 확장(테스트) ──
+    if (socialExtReady) {
+      setTkJobStatus('submitting');
+      setTkProgressMsg('');
+      try {
+        const results = await fetchTikTokViaExtension(tkList, tkAmount, p => { if (p.message) setTkProgressMsg(p.message); });
+        setTkResults(results);
+        const failed = results.filter(r => r.status === 'error');
+        if (failed.length) addSystemLog('error', 'error', `TikTok 수집 실패: ${failed.map(r => `${r.username}: ${r.error}`).join('; ')}`, { location: 'TikTok 분석(확장)' });
+        if (failed.length === results.length && results.length) { setTkProgressMsg(failed[0].error || ''); setTkJobStatus('error'); }
+        else setTkJobStatus('done');
+      } catch (e: any) {
+        addSystemLog('error', 'error', `TikTok 수집 오류(확장): ${e?.message ?? String(e)}`, { location: 'TikTok 분석(확장)', os: navigator.platform });
+        setTkProgressMsg(e?.message ?? String(e));
+        setTkJobStatus('error');
+      }
       return;
     }
 
@@ -3793,8 +3835,24 @@ const App: React.FC = () => {
                 )}
               </div>
 
+              {/* 크롬 확장(테스트) 상태 */}
+              {socialExtReady ? (
+                <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
+                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
+                  <span className="text-xs text-emerald-600 font-medium">크롬 확장 연결됨 (v{softcExtVersion} · 테스트) · 내 크롬의 Instagram 로그인으로 수집, 에이전트 불필요</span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-violet-50 border border-violet-200 rounded-xl">
+                  <span className="text-xs text-violet-700">{softcExtVersion ? `설치된 확장(v${softcExtVersion})은 Instagram을 지원하지 않습니다. 새 버전으로 업데이트하세요.` : '테스트: 크롬 확장을 설치하면 에이전트 없이 내 크롬에서 바로 수집합니다.'} 설치 후 새로고침하세요.</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
+                    <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
+                  </div>
+                </div>
+              )}
+
               {/* Instagram 에이전트 설치 배너 */}
-              {!igLocalRunning && (
+              {!socialExtReady && !igLocalRunning && (
                 <div className="bg-orange-500/5 border border-orange-200 rounded-xl p-4 flex items-start gap-3">
                   <AlertCircle size={16} className="text-orange-600 mt-0.5 shrink-0" />
                   <div className="flex-1 min-w-0">
@@ -4004,10 +4062,10 @@ const App: React.FC = () => {
                       {igJobStatus === 'done'  && <CheckCircle2 size={13} className="shrink-0" />}
                       {igJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
-                        submitting: igLocalRunning ? '수집 중...' : '요청 전송 중...',
+                        submitting: socialExtReady ? `수집 중... (크롬 확장)${igProgressMsg ? ` · ${igProgressMsg}` : ''}` : igLocalRunning ? '수집 중...' : '요청 전송 중...',
                         pending:    '로컬 서버 처리 중... (10초마다 확인)',
                         done:       '완료! 아래에서 결과를 확인하세요.',
-                        error:      igLocalRunning ? '수집 실패 — instagram_server.py 실행 여부 확인' : '요청 실패 — 백엔드 연결 또는 local_server.py 실행 여부 확인',
+                        error:      socialExtReady ? `수집 실패${igProgressMsg ? ` — ${igProgressMsg}` : ''}` : igLocalRunning ? '수집 실패 — instagram_server.py 실행 여부 확인' : '요청 실패 — 백엔드 연결 또는 local_server.py 실행 여부 확인',
                         idle:       '',
                       }[igJobStatus]}</span>
                     </div>
@@ -4022,7 +4080,7 @@ const App: React.FC = () => {
                       {(igJobStatus === 'submitting' || igJobStatus === 'pending')
                         ? <Loader2 className="animate-spin" size={16} />
                         : <Instagram size={16} />}
-                      {igJobStatus === 'pending' ? '로컬 서버 처리 대기 중...' : igLocalRunning ? '릴스 수집' : '수집 요청 전송'}
+                      {igJobStatus === 'pending' ? '로컬 서버 처리 대기 중...' : (socialExtReady || igLocalRunning) ? '릴스 수집' : '수집 요청 전송'}
                     </button>
                   </div>
                 </div>
@@ -4123,8 +4181,24 @@ const App: React.FC = () => {
                 )}
               </div>
 
+              {/* 크롬 확장(테스트) 상태 */}
+              {socialExtReady ? (
+                <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
+                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
+                  <span className="text-xs text-emerald-600 font-medium">크롬 확장 연결됨 (v{softcExtVersion} · 테스트) · 내 크롬에서 TikTok 수집, 에이전트·yt-dlp 불필요</span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-violet-50 border border-violet-200 rounded-xl">
+                  <span className="text-xs text-violet-700">{softcExtVersion ? `설치된 확장(v${softcExtVersion})은 TikTok을 지원하지 않습니다. 새 버전으로 업데이트하세요.` : '테스트: 크롬 확장을 설치하면 에이전트 없이 내 크롬에서 바로 수집합니다.'} 설치 후 새로고침하세요.</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
+                    <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
+                  </div>
+                </div>
+              )}
+
               {/* 에이전트 상태 배너 */}
-              {!igLocalRunning && (
+              {!socialExtReady && !igLocalRunning && (
                 <div className="bg-cyan-500/5 border border-cyan-200 rounded-xl p-4 flex items-start gap-3">
                   <AlertCircle size={16} className="text-cyan-700 mt-0.5 shrink-0" />
                   <div className="flex-1 min-w-0">
@@ -4141,7 +4215,7 @@ const App: React.FC = () => {
                   </button>
                 </div>
               )}
-              {igLocalRunning && !tkAgentReady && (
+              {!socialExtReady && igLocalRunning && !tkAgentReady && (
                 <div className="bg-amber-500/5 border border-amber-500/20 rounded-xl p-4 flex items-start gap-3">
                   <AlertCircle size={16} className="text-amber-400 mt-0.5 shrink-0" />
                   <div className="flex-1 min-w-0">
@@ -4344,9 +4418,9 @@ const App: React.FC = () => {
                       {tkJobStatus === 'done'  && <CheckCircle2 size={13} className="shrink-0" />}
                       {tkJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
-                        submitting: '로컬 에이전트로 수집 중...',
+                        submitting: socialExtReady ? `크롬 확장으로 수집 중...${tkProgressMsg ? ` · ${tkProgressMsg}` : ''}` : '로컬 에이전트로 수집 중...',
                         done:       '완료! 아래에서 결과를 확인하세요.',
-                        error:      '수집 실패 — 에이전트 오류 발생. 재시도하거나 Headless OFF로 전환해보세요.',
+                        error:      socialExtReady ? `수집 실패${tkProgressMsg ? ` — ${tkProgressMsg}` : ''}` : '수집 실패 — 에이전트 오류 발생. 재시도하거나 Headless OFF로 전환해보세요.',
                         idle:       '',
                       }[tkJobStatus]}</span>
                     </div>
@@ -4355,13 +4429,13 @@ const App: React.FC = () => {
                   <div className="mt-auto">
                     <button
                       onClick={handleTkRequest}
-                      disabled={tkJobStatus === 'submitting' || !tkAgentReady}
+                      disabled={tkJobStatus === 'submitting' || (!socialExtReady && !tkAgentReady)}
                       className="w-full bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white py-3.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2.5 transition-all active:scale-95"
                     >
                       {tkJobStatus === 'submitting'
                         ? <Loader2 className="animate-spin" size={16} />
                         : <Music size={16} />}
-                      {tkJobStatus === 'submitting' ? '수집 중...' : tkAgentReady ? '수집 시작' : igLocalRunning ? '업데이트 필요' : '에이전트 필요'}
+                      {tkJobStatus === 'submitting' ? '수집 중...' : (socialExtReady || tkAgentReady) ? '수집 시작' : igLocalRunning ? '업데이트 필요' : '에이전트 필요'}
                     </button>
                   </div>
                 </div>

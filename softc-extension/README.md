@@ -1,6 +1,6 @@
-# TubeMetric SoftC 수집기 (크롬 확장 · 테스트)
+# TubeMetric 수집기 (크롬 확장 · 테스트)
 
-라이브 지표분석을 `undetected_chromedriver` 없이, **내가 평소 쓰는 크롬**에서 직접 수집하는 테스트 버전입니다.
+라이브 지표분석, Instagram 릴스, TikTok 수집을 `undetected_chromedriver`·로컬 에이전트 없이, **내가 평소 쓰는 크롬**에서 직접 수집하는 테스트 버전입니다.
 실제 크롬이라 자동화 흔적이 없어서 Vercel 보안 검문소(“브라우저를 확인하고 있습니다”)를 평소 브라우징처럼 통과합니다.
 
 ## 설치 (1분)
@@ -17,13 +17,28 @@
 - 수집 중 softc.one 이 내부적으로 호출하는 API(fetch/XHR)를 기록해서 결과 아래 “내부 API 탐지 결과”에 보여줍니다.
   나중에 DOM 파싱 대신 JSON API 직접 호출로 바꾸기 위한 정보입니다.
 
+## Instagram / TikTok (v0.2.0~)
+- 수집을 누르면 **작은 크롬 창이 하나 열리고**(포커스는 뺏지 않음) 끝나면 자동으로 닫힙니다.
+- **Instagram**: 크롬에서 instagram.com 에 로그인돼 있어야 합니다. 로그인 화면이 뜨면 창을 앞으로 띄우고 2분간 기다립니다.
+  수집 순서: ① Instagram 웹 내부 API(릴스 목록, 조회·좋아요·댓글·날짜·캡션 한 번에) → ② 페이지가 받은 GraphQL 응답 → ③ 기존과 같은 화면 파싱 + 릴스별 메타 태그.
+  기존 에이전트의 마우스 hover 방식이 필요 없어졌습니다.
+- **TikTok**: 로그인 없이도 됩니다. TikTok 자체 JS가 서명해서 받는 영상 목록 응답(`/api/post/item_list`)을 그대로 읽어서
+  조회·좋아요·댓글·업로드일·길이를 수집하고, 고정 영상은 제외합니다. 실패하면 기존과 같은 화면 파싱(조회수만)으로 넘어갑니다.
+  보안 퍼즐이 뜨면 창을 앞으로 띄우니 직접 풀어 주세요.
+
+## 업데이트
+새 zip 을 받아 같은 위치에 덮어쓴 뒤 `chrome://extensions` 에서 확장 카드의 새로고침(↻) 버튼을 누르고, 대시보드를 새로고침합니다.
+다른 폴더에 풀었다면 기존 확장을 삭제하고 새 폴더를 다시 로드하면 됩니다.
+
 ## 파일
 | 파일 | 역할 |
 |---|---|
 | `manifest.json` | MV3 설정 (softc.one 접근 권한만 요청) |
 | `background.js` | 탭 열기, 검문소 대기, DOM 파싱, 페이지 이동 |
 | `hook.js` | softc.one 페이지의 fetch/XHR 응답 기록 (API 탐지용) |
+| `hook_social.js` | Instagram/TikTok 페이지가 받은 API 응답 기록 |
+| `social.js` | Instagram 릴스 · TikTok 영상 수집 |
 | `bridge.js` | 대시보드 페이지 ↔ 확장 메시지 중계 (`parable-tubemetric*.vercel.app`, `localhost` 에서만 동작) |
 
 ## 제거
-`chrome://extensions` 에서 “TubeMetric SoftC 수집기 (테스트)” 삭제.
+`chrome://extensions` 에서 “TubeMetric 수집기 (테스트)” 삭제.
