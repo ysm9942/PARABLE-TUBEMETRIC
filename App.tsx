@@ -4219,7 +4219,9 @@ const App: React.FC = () => {
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-3">
                   {visible.map(c => (
                     <div key={c.id} className="group relative bg-white border border-[#e4e5f0] rounded-xl p-3 flex flex-col items-center gap-2 hover:border-violet-300 hover:shadow-sm transition-all">
-                      {/* 썸네일 */}
+                      {/* 썸네일 (누르면 편집) */}
+                      <button type="button" onClick={() => openCreatorForm(c)} title={`${c.name} 편집`}
+                        className="rounded-full cursor-pointer hover:ring-2 hover:ring-violet-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 transition-all active:scale-95">
                       {c.thumbnailUrl ? (
                         <img src={c.thumbnailUrl} className="w-12 h-12 rounded-full object-cover border border-[#e4e5f0]" />
                       ) : (
@@ -4227,6 +4229,7 @@ const App: React.FC = () => {
                           <span className="text-white text-xl font-bold leading-none">{(c.name[0] ?? '?').toUpperCase()}</span>
                         </div>
                       )}
+                      </button>
                       {/* 이름 */}
                       <span className="text-[11px] font-semibold text-[#1a1a2e] text-center line-clamp-2 leading-tight w-full">{c.name}</span>
                       {/* 유튜브 구독자 (주간 저장값) */}
