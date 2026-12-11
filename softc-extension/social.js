@@ -54,9 +54,13 @@ function igPageState() {
   const loginWall =
     path.startsWith('/accounts/login') ||
     !!document.querySelector('input[name="username"][type="text"], input[name="password"]');
-  const notFound = /죄송합니다\. 페이지를 사용할 수 없습니다|Sorry, this page isn't available/i.test(body.slice(0, 3000));
+  const links = document.querySelectorAll("a[href*='/reel/'], a[href*='/p/']").length;
+  // '페이지를 사용할 수 없음' 문구가 보여도 릴스·게시물 링크나 프로필 헤더가 있으면 정상 페이지로 본다
+  const notFoundText = /죄송합니다\. 페이지를 사용할 수 없습니다|페이지를 사용할 수 없습니다|Sorry, this page isn't available|Page not found/i.test(document.title + ' ' + body.slice(0, 3000));
+  const hasProfile = !!document.querySelector('header section, header h2, header h1, img[alt*="프로필 사진"], img[alt*="profile picture"]');
+  const notFound = notFoundText && links === 0 && !hasProfile;
   const challenge = path.startsWith('/challenge') || path.startsWith('/accounts/suspended');
-  return { path, loginWall, notFound, challenge, links: document.querySelectorAll("a[href*='/reel/']").length };
+  return { path, loginWall, notFound, notFoundText, hasProfile, challenge, links, title: document.title };
 }
 
 // 1순위: Instagram 웹이 지금 쓰는 내부 API 를 같은 출처에서 호출 (로그인 쿠키 자동 포함)
@@ -96,14 +100,33 @@ async function igFetchViaApi(username, amount) {
       const pj = await pr.json();
       userId = (pj && pj.data && pj.data.user && pj.data.user.id) || '';
     } else if ([401, 403, 429].includes(pr.status)) { await fail(pr, 'profile'); return out; }
-    else if (pr.status === 404) { out.status = 404; out.error = 'profile 404'; return out; }
+    out.diag = [`profile_info=${pr.status}`];
+    const esc = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (!userId) {
-      // 대안: 프로필 HTML 안의 사용자 ID
+      // 대안 1: 프로필 페이지 HTML 안의 사용자 ID
       const html = document.documentElement.innerHTML;
-      const m = html.match(/"profile_id":"(\d+)"/) || html.match(/"user_id":"(\d+)"/) || html.match(/profilePage_(\d+)/) || html.match(/"target_id":"(\d+)"/);
-      userId = m ? m[1] : '';
+      const pats = [
+        new RegExp(`"username":"${esc}"[^{}]{0,600}?"(?:id|pk)":"(\\d+)"`, 'i'),
+        new RegExp(`"(?:id|pk)":"(\\d+)"[^{}]{0,600}?"username":"${esc}"`, 'i'),
+        /"profile_id":"(\d+)"/, /"target_id":"(\d+)"/, /profilePage_(\d+)/, /"page_id":"profilePage_(\d+)"/,
+      ];
+      for (const re of pats) { const m = html.match(re); if (m) { userId = m[1]; break; } }
+      out.diag.push(`html=${userId ? 'ok' : 'none'}`);
     }
-    if (!userId) { out.error = 'no user id'; return out; }
+    if (!userId) {
+      // 대안 2: 검색 API 에서 정확히 같은 사용자 이름 찾기
+      try {
+        const sr = await fetch(`/web/search/topsearch/?context=blended&query=${encodeURIComponent(username)}`, { headers: H, credentials: 'include' });
+        out.diag.push(`topsearch=${sr.status}`);
+        if ([401, 403, 429].includes(sr.status)) { await fail(sr, 'search'); return out; }
+        if (sr.ok) {
+          const sj = await sr.json();
+          const hit = (sj.users || []).map((x) => x.user || x).find((u) => String(u.username || '').toLowerCase() === username.toLowerCase());
+          if (hit) userId = String(hit.pk || hit.pk_id || hit.id || '');
+        }
+      } catch (_) { out.diag.push('topsearch=err'); }
+    }
+    if (!userId) { out.status = pr.status === 404 ? 404 : out.status; out.error = `사용자 ID를 찾지 못함 (${out.diag.join(', ')})`; return out; }
     out.userId = userId;
 
     // ── ① GraphQL clips 커넥션 ──
@@ -279,7 +302,13 @@ async function crawlInstagramUser(w, username, amount, progress) {
     await navigate(w, `https://www.instagram.com/${encodeURIComponent(username)}/reels/`);
     await sleep(rand(2500, 4000));
   }
-  if (st && st.notFound) throw new Error('계정을 찾을 수 없습니다.');
+  if (st && st.notFound) {
+    // /reels/ 탭만 없는 경우가 있어 프로필 첫 화면으로 한 번 더 확인
+    await navigate(w, `https://www.instagram.com/${encodeURIComponent(username)}/`);
+    await sleep(rand(2000, 3000));
+    st = await run(w.tabId, igPageState).catch(() => null);
+    if (st && st.notFound) throw new Error(`계정을 찾을 수 없습니다 (입력값: "${username}"). Instagram 사용자 이름(주소의 instagram.com/ 뒤 부분)이 맞는지 확인하세요.`);
+  }
 
   // 1순위: 내부 API
   progress({ stage: 'api', target: username, message: `@${username} 내부 API로 수집 중` });
@@ -291,10 +320,10 @@ async function crawlInstagramUser(w, username, amount, progress) {
       /checkpoint|challenge|wait a few minutes|feedback_required|login_required|spam/i.test(igMsg))) {
     throw new Guard.BlockedError('instagram', `Instagram API ${api.status || ''} ${igMsg}`.trim());
   }
-  if (api && api.status === 404) throw new Error('계정을 찾을 수 없습니다.');
+  const apiErr = (api && api.error) || '?';
 
   // 2순위: 페이지가 받은 응답
-  progress({ stage: 'captures', target: username, message: `@${username} API 실패(${(api && api.error) || '?'}), 페이지 응답에서 추출 중` });
+  progress({ stage: 'captures', target: username, message: `@${username} API 실패(${apiErr}), 페이지 응답에서 추출 중` });
   let caps = [];
   for (let i = 0; i < 4; i++) {
     caps = (await run(w.tabId, igExtractFromCaptures).catch(() => [])) || [];
@@ -309,6 +338,10 @@ async function crawlInstagramUser(w, username, amount, progress) {
   progress({ stage: 'dom', target: username, message: `@${username} API가 막혀 화면 파싱으로 수집합니다 (이 경우만 탭이 앞으로 뜹니다)` });
   await surfaceWindow(w);
   const dom = (await run(w.tabId, igFetchViaDom, [username, amount])) || [];
+  if (!dom.length) {
+    const st2 = await run(w.tabId, igPageState).catch(() => null);
+    throw new Error(`릴스를 가져오지 못했습니다. 진단: API ${apiErr} · 페이지 "${(st2 && st2.title) || '?'}" · 릴스 링크 ${(st2 && st2.links) || 0}개${st2 && st2.loginWall ? ' · 로그인 필요' : ''}`);
+  }
   return { reels: dom, method: 'dom' };
 }
 
