@@ -26,8 +26,21 @@ function streamsUrl(platform, creatorId, startDate, endDate) {
   return `${BASE}/channel/${plat}/${encodeURIComponent(creatorId)}/streams?startDateTime=${encodeURIComponent(s)}&endDateTime=${encodeURIComponent(e)}`;
 }
 
+// 크롬 버전 호환: world 'MAIN' 은 크롬 95+ 에서 지원. 실패하면 기본(isolated) world 로 다시 실행한다.
+// (DOM 파싱·클릭은 isolated 에서도 동일하게 동작하고, API 응답 기록 읽기만 MAIN 이 필요)
+let mainWorldSupported = true;
 async function run(tabId, func, args = []) {
-  const [res] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args });
+  if (mainWorldSupported) {
+    try {
+      const [res] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args });
+      return res ? res.result : undefined;
+    } catch (e) {
+      const msg = String(e && e.message || e);
+      if (!/world|Unexpected property|Invalid/i.test(msg)) throw e;
+      mainWorldSupported = false;
+    }
+  }
+  const [res] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
   return res ? res.result : undefined;
 }
 

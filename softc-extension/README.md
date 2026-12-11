@@ -30,6 +30,12 @@
 새 zip 을 받아 같은 위치에 덮어쓴 뒤 `chrome://extensions` 에서 확장 카드의 새로고침(↻) 버튼을 누르고, 대시보드를 새로고침합니다.
 다른 폴더에 풀었다면 기존 확장을 삭제하고 새 폴더를 다시 로드하면 됩니다.
 
+## 크롬 버전 호환 (v0.3.0~)
+- 크롬 드라이버를 쓰지 않으므로 크롬이 업데이트돼도 버전을 맞출 필요가 없습니다. (undetected_chromedriver 의 "Chrome 버전 불일치" 문제 자체가 없음)
+- 최소 크롬 102 이상(2022년 5월 출시)이면 동작합니다. 크롬 111 미만에서는 페이지 스크립트 주입 방식으로 자동 전환되고,
+  `executeScript` 의 MAIN world 가 안 되는 환경이면 기본 world 로 다시 실행합니다.
+- 엣지(Edge), 웨일(Whale), 브레이브 등 크로미움 기반 브라우저에서도 같은 방법으로 설치할 수 있습니다.
+
 ## 파일
 | 파일 | 역할 |
 |---|---|
@@ -38,6 +44,7 @@
 | `hook.js` | softc.one 페이지의 fetch/XHR 응답 기록 (API 탐지용) |
 | `hook_social.js` | Instagram/TikTok 페이지가 받은 API 응답 기록 |
 | `social.js` | Instagram 릴스 · TikTok 영상 수집 |
+| `inject.js` | 구버전 크롬용: hook 스크립트를 페이지에 직접 주입 |
 | `bridge.js` | 대시보드 페이지 ↔ 확장 메시지 중계 (`parable-tubemetric*.vercel.app`, `localhost` 에서만 동작) |
 
 ## 제거

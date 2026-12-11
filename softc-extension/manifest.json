@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TubeMetric 수집기 (테스트)",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "사용자의 크롬에서 softc.one 라이브 지표, Instagram 릴스, TikTok 영상 지표를 수집해 TubeMetric 대시보드로 전달합니다.",
   "permissions": [
     "tabs",
@@ -47,6 +47,31 @@
         "bridge.js"
       ],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://viewership.softc.one/*",
+        "https://www.instagram.com/*",
+        "https://www.tiktok.com/*"
+      ],
+      "js": [
+        "inject.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "minimum_chrome_version": "102",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "hook.js",
+        "hook_social.js"
+      ],
+      "matches": [
+        "https://viewership.softc.one/*",
+        "https://www.instagram.com/*",
+        "https://www.tiktok.com/*"
+      ]
     }
   ]
 }

@@ -264,8 +264,6 @@ const App: React.FC = () => {
       checkLocalAgent().then(ok => { setLocalAgentRunning(ok); if (ok) agents.push('tubemetric-agent:8001'); }),
       checkSoftcAgent().then(ok => { setSoftcLocalRunning(ok); if (ok) agents.push('softc-scraper:8002'); }),
       checkSoftcExtension().then(v => v ? setSoftcExtVersion(v) : setTimeout(() => checkSoftcExtension().then(setSoftcExtVersion), 1500)),
-      checkInstagramAgent().then(ok => { setIgLocalRunning(ok); if (ok) agents.push('instagram-scraper:8003'); }),
-      checkInstagramAgentTikTokSupport().then(ok => setTkAgentReady(ok)),
     ]);
   }, []);
   const [dashboardSubTab, setDashboardSubTab] = useState<'channel' | 'video' | 'ad' | 'scraper'>('channel');
@@ -749,34 +747,7 @@ const App: React.FC = () => {
       return;
     }
 
-    // ── 로컬 에이전트(port 8003) 직접 호출 — softc_server.py와 동일한 패턴 ──
-    if (igLocalRunning) {
-      setIgJobStatus('submitting');
-      try {
-        const results = await fetchInstagramReelsLocal(igList, igAmount, INSTAGRAM_AGENT_URL, igHeadless);
-        setIgResults(results);
-        setIgJobStatus('done');
-        const zeroResults = results.filter(r => r.reelCount === 0 || r.avgViews === 0);
-        if (zeroResults.length > 0) {
-          addSystemLog('error', 'error', `Instagram 수집 결과 0건: ${zeroResults.map(r => r.username).join(', ')}`, { location: 'Instagram 릴스 분석', accounts: zeroResults.map(r => r.username) });
-        }
-      } catch (e: any) {
-        console.error('Instagram 로컬 에이전트 오류:', e);
-        addSystemLog('error', 'error', `Instagram 수집 오류: ${e?.message ?? String(e)}`, { location: 'Instagram 릴스 분석', os: navigator.platform });
-        setIgJobStatus('error');
-      }
-      return;
-    }
-
-    // ── 폴백: GitHub 큐 방식 ─────────────────────────────────────────────
-    setIgJobStatus('submitting');
-    const result = await submitInstagramRequest(igList, igAmount);
-    if (!result) {
-      setIgJobStatus('error');
-      return;
-    }
-    setIgJobId(result.requestId);
-    setIgJobStatus('pending');
+    alert('Instagram 수집에는 TubeMetric 크롬 확장(v0.2.0 이상)이 필요합니다.');
   };
 
   const loadIgResults = async () => {
@@ -850,27 +821,7 @@ const App: React.FC = () => {
       return;
     }
 
-    if (!tkAgentReady) {
-      alert(igLocalRunning
-        ? '에이전트 업데이트가 필요합니다. 로컬 에이전트를 최신 버전으로 재설치하세요.'
-        : 'TikTok 수집은 로컬 에이전트가 필요합니다. 에이전트를 설치하세요.');
-      return;
-    }
-
-    setTkJobStatus('submitting');
-    try {
-      const results = await fetchTikTokVideosLocal(tkList, tkAmount, INSTAGRAM_AGENT_URL, tkHeadless);
-      setTkResults(results);
-      setTkJobStatus('done');
-      const zeroResults = results.filter(r => r.videoCount === 0 || r.avgViews === 0);
-      if (zeroResults.length > 0) {
-        addSystemLog('error', 'error', `TikTok 수집 결과 0건: ${zeroResults.map(r => r.username).join(', ')}`, { location: 'TikTok 분석', accounts: zeroResults.map(r => r.username) });
-      }
-    } catch (e: any) {
-      console.error('TikTok 로컬 에이전트 오류:', e.message);
-      addSystemLog('error', 'error', `TikTok 수집 오류: ${e?.message ?? String(e)}`, { location: 'TikTok 분석', os: navigator.platform });
-      setTkJobStatus('error');
-    }
+    alert('TikTok 수집에는 TubeMetric 크롬 확장(v0.2.0 이상)이 필요합니다.');
   };
 
   // ── 라이브 지표 핸들러 ────────────────────────────────────────────────────
@@ -896,10 +847,6 @@ const App: React.FC = () => {
       alert('수집할 크리에이터 ID를 입력하세요.');
       return;
     }
-    if (!softcExtVersion && !isBackendAvailable()) {
-      alert('라이브 지표 수집은 클라우드 백엔드가 필요합니다.');
-      return;
-    }
     setLiveJobStatus('submitting');
     setLiveErrorMsg('');
     setLiveProgressMsg('');
@@ -913,28 +860,18 @@ const App: React.FC = () => {
         return { platform: livePlatform, creatorId: id };
       });
 
-      let results: LiveCreatorResult[];
-
-      // 우선순위: SoftC 크롬 확장(테스트) > SoftC(8002) > tubemetric-agent(8001) > 에러
-      if (softcExtVersion) {
-        // 사용자의 실제 크롬에서 수집 → Vercel 보안 검문소를 평소 브라우징처럼 통과
-        const ext = await fetchSoftcStreamsViaExtension(
-          creators, liveStartDate, liveEndDate, [],
-          p => { if (p.message) setLiveProgressMsg(p.message); },
-        );
-        results = ext.results;
-        setLiveApiCaptures(ext.apiCaptures);
-      } else if (softcLocalRunning) {
-        // SoftC: headless=False · undetected_chromedriver (bot 감지 우회 최강)
-        results = await fetchSoftcStreams(creators, liveStartDate, liveEndDate, [], SOFTC_AGENT_URL);
-      } else if (localAgentRunning) {
-        // tubemetric-agent: Playwright + 설치된 Chrome (all-in-one 인스톨러 포함)
-        results = await fetchLiveStreams(creators, liveStartDate, liveEndDate, [], LOCAL_AGENT_URL);
-      } else {
-        setLiveErrorMsg('로컬 에이전트가 실행 중이지 않습니다. 로컬 에이전트 설치 탭에서 설치 후 다시 시도하세요.');
+      // 크롬 확장으로 수집 (사용자의 실제 크롬 → Vercel 보안 검문소를 평소 브라우징처럼 통과)
+      if (!softcExtVersion) {
+        setLiveErrorMsg('TubeMetric 크롬 확장이 필요합니다. 위 안내에 따라 설치한 뒤 새로고침하세요.');
         setLiveJobStatus('error');
         return;
       }
+      const ext = await fetchSoftcStreamsViaExtension(
+        creators, liveStartDate, liveEndDate, [],
+        p => { if (p.message) setLiveProgressMsg(p.message); },
+      );
+      const results: LiveCreatorResult[] = ext.results;
+      setLiveApiCaptures(ext.apiCaptures);
 
       setLiveResults(results);
       const errors = results.filter((r: any) => r.status === 'error');
@@ -1900,7 +1837,7 @@ const App: React.FC = () => {
                   >
                     <Package2 size={15} className={isActive ? 'text-violet-600' : 'text-[#a0a0b8] group-hover:text-violet-500'} />
                     <span className="flex-1 text-left">로컬 에이전트 설치</span>
-                    {(!localAgentRunning || !igLocalRunning) && (
+                    {!localAgentRunning && (
                       <span className="w-1.5 h-1.5 rounded-full bg-orange-400 shrink-0" />
                     )}
                   </button>
@@ -2919,229 +2856,26 @@ const App: React.FC = () => {
                   <h2 className="text-[22px] font-bold text-[#0f0f23] tracking-tight">라이브 지표 분석</h2>
                   <p className="text-[13px] text-[#5a5a7a] mt-1">CHZZK / SOOP 방송 시청자 지표 수집 · viewership.softc.one</p>
                 </div>
-                {liveMode === 'backend' && (localAgentRunning ? (
-                  <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
-                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                    <span className="text-xs text-emerald-600 font-medium">로컬 에이전트 연결됨</span>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => setShowInstallModal(true)}
-                    className="flex items-center gap-2 px-3 py-1.5 bg-orange-50 border border-orange-500/30 rounded-lg hover:bg-orange-500/20 transition-colors"
-                  >
-                    <span className="w-1.5 h-1.5 bg-orange-400 rounded-full animate-pulse" />
-                    <span className="text-xs text-orange-600 font-medium">로컬 에이전트 설치 필요</span>
-                  </button>
-                ))}
               </div>
 
-              {/* 로컬 에이전트 배너 */}
+              {/* 크롬 확장 상태 */}
               {softcExtVersion ? (
                 /* SoftC 크롬 확장 연결됨 (테스트) — 최우선 */
                 <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
                   <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                  <span className="text-xs text-emerald-600 font-medium">SoftC 크롬 확장 연결됨 (v{softcExtVersion} · 테스트) · 내 크롬에서 직접 수집, undetected_chromedriver 불필요</span>
+                  <span className="text-xs text-emerald-600 font-medium">크롬 확장 연결됨 (v{softcExtVersion} · 테스트) · 내 크롬에서 직접 수집</span>
                 </div>
               ) : (
                 <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-violet-50 border border-violet-200 rounded-xl">
-                  <span className="text-xs text-violet-700">테스트: SoftC 크롬 확장을 설치하면 에이전트 없이 내 크롬에서 바로 수집합니다. 설치 후 이 페이지를 새로고침하세요.</span>
+                  <span className="text-xs text-violet-700">라이브 지표 수집에는 TubeMetric 크롬 확장이 필요합니다. 설치 후 이 페이지를 새로고침하세요.</span>
                   <div className="flex items-center gap-2 shrink-0">
                     <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
                     <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
                   </div>
                 </div>
               )}
-              {softcExtVersion ? null : softcLocalRunning ? (
-                /* SoftC 연결됨 — 최우선 */
-                <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                  <span className="text-xs text-emerald-600 font-medium">SoftC 에이전트 연결됨 (port 8002) · headless=False 수집 모드</span>
-                </div>
-              ) : localAgentRunning ? (
-                /* tubemetric-agent 연결됨 — all-in-one 설치로 충분 */
-                <div className="flex items-center justify-between px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-                  <div className="flex items-center gap-2">
-                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                    <span className="text-xs text-emerald-600 font-medium">라이브 에이전트 연결됨 (port 8001) · Playwright 수집 모드</span>
-                  </div>
-                  <button
-                    onClick={() => setShowSoftcInstallModal(true)}
-                    className="shrink-0 px-2.5 py-1 bg-[#f0f0f8] hover:bg-orange-50 text-[#8888a8] hover:text-orange-600 text-[11px] rounded-lg transition-colors border border-[#e0e1ef]"
-                  >
-                    SoftC 업그레이드 (선택)
-                  </button>
-                </div>
-              ) : (
-                /* 에이전트 없음 — 설치 필요 */
-                <div className="bg-orange-500/5 border border-orange-200 rounded-xl p-4 flex items-start gap-3">
-                  <AlertCircle size={16} className="text-orange-600 mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-orange-600">로컬 에이전트가 필요합니다</p>
-                    <p className="text-xs text-[#5a5a7a] mt-1">
-                      로컬 에이전트 설치 탭에서 전체 패키지를 설치하면 바로 수집 가능합니다.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setActiveTab('install')}
-                    className="shrink-0 px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white text-xs font-medium rounded-lg transition-colors"
-                  >
-                    설치 탭으로 이동
-                  </button>
-                </div>
-              )}
 
-              {/* SoftC 에이전트 설치 모달 */}
-              {showSoftcInstallModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-                  <div className="bg-white border border-[#d4d5e2] rounded-2xl p-7 w-full max-w-md mx-4 shadow-2xl">
-                    <div className="flex items-center justify-between mb-5">
-                      <h3 className="text-base font-semibold text-[#0f0f23] flex items-center gap-2">
-                        <ShieldCheck size={18} className="text-orange-600" />
-                        TubeMetric SoftC Scraper 설치
-                      </h3>
-                      <button onClick={() => { setShowSoftcInstallModal(false); setWaitingForSoftcAgent(false); }} className="text-[#8888a8] hover:text-[#1a1a2e]">
-                        <X size={18} />
-                      </button>
-                    </div>
-                    <div className="space-y-4 text-xs text-[#5a5a7a]">
-                      <p>라이브 지표를 PC의 Chrome으로 직접 수집하는 에이전트입니다.</p>
-                      <div className="bg-[#f0f0f8] rounded-lg p-3 space-y-1.5">
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> headless=False · 실제 Chrome 창 실행</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> undetected_chromedriver — bot 감지 우회</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> Windows 시작 시 자동 실행</p>
-                        <p className="flex items-center gap-2"><Info size={13} className="text-[#8888a8]" /> PC에 Chrome이 설치되어 있어야 합니다</p>
-                      </div>
-                    </div>
-                    <div className="mt-6 space-y-2">
-                      {(detectOS() === 'windows' || detectOS() === 'other') && (
-                        <a
-                          href={SOFTC_INSTALLER_URLS.windows}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForSoftcAgent(true);
-                            const stop = waitForSoftcAgent(() => {
-                              setSoftcLocalRunning(true);
-                              setShowSoftcInstallModal(false);
-                              setWaitingForSoftcAgent(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          Windows용 설치파일 다운로드 (.exe)
-                        </a>
-                      )}
-                      {(detectOS() === 'macos' || detectOS() === 'other') && (
-                        <a
-                          href={SOFTC_INSTALLER_URLS.macos}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForSoftcAgent(true);
-                            const stop = waitForSoftcAgent(() => {
-                              setSoftcLocalRunning(true);
-                              setShowSoftcInstallModal(false);
-                              setWaitingForSoftcAgent(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-[#eeeffe] hover:bg-violet-100 text-violet-700 text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          macOS용 설치파일 다운로드 (.pkg)
-                        </a>
-                      )}
-                    </div>
-                    {waitingForSoftcAgent && (
-                      <div className="mt-4 flex items-center gap-2 text-xs text-[#8888a8]">
-                        <Loader2 size={13} className="animate-spin" />
-                        설치 후 에이전트 연결 대기 중... (자동으로 감지됩니다)
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
 
-              {/* 설치 모달 */}
-              {showInstallModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-                  <div className="bg-white border border-[#d4d5e2] rounded-2xl p-7 w-full max-w-md mx-4 shadow-2xl">
-                    <div className="flex items-center justify-between mb-5">
-                      <h3 className="text-base font-semibold text-[#0f0f23] flex items-center gap-2">
-                        <ShieldCheck size={18} className="text-orange-600" />
-                        TubeMetric Local Agent 설치
-                      </h3>
-                      <button onClick={() => { setShowInstallModal(false); setWaitingForAgent(false); }} className="text-[#8888a8] hover:text-[#1a1a2e]">
-                        <X size={18} />
-                      </button>
-                    </div>
-
-                    <div className="space-y-4 text-xs text-[#5a5a7a]">
-                      <p>라이브 지표 · Instagram · TikTok 분석에 필요한 모든 에이전트를 한 번에 설치합니다.</p>
-                      <div className="bg-[#f0f0f8] rounded-lg p-3 space-y-1.5">
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> Python 런타임 및 모든 패키지 내장</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> 라이브 지표(8001) + Instagram·TikTok(8003) 동시 설치</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> Windows 시작 시 자동 실행</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> 본인 IP/VPN으로 수집 (차단 우회)</p>
-                      </div>
-                    </div>
-
-                    <div className="mt-6 space-y-2">
-                      {/* OS별 다운로드 버튼 */}
-                      {(detectOS() === 'windows' || detectOS() === 'other') && (
-                        <a
-                          href={ALL_INSTALLER_URLS.windows}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForAgent(true);
-                            const stop = waitForLocalAgent(() => {
-                              setLocalAgentRunning(true);
-                              setShowInstallModal(false);
-                              setWaitingForAgent(false);
-                            });
-                            // 3분 후 자동 중단
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          Windows용 설치파일 다운로드 (.exe)
-                        </a>
-                      )}
-                      {(detectOS() === 'macos' || detectOS() === 'other') && (
-                        <a
-                          href={ALL_INSTALLER_URLS.macos}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForAgent(true);
-                            const stop = waitForLocalAgent(() => {
-                              setLocalAgentRunning(true);
-                              setShowInstallModal(false);
-                              setWaitingForAgent(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-[#eeeffe] hover:bg-violet-100 text-violet-700 text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          macOS용 설치파일 다운로드 (.pkg)
-                        </a>
-                      )}
-                    </div>
-
-                    {waitingForAgent && (
-                      <div className="mt-4 flex items-center gap-2 text-xs text-[#8888a8]">
-                        <Loader2 size={13} className="animate-spin" />
-                        설치 후 에이전트 연결 대기 중... (자동으로 감지됩니다)
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {/* 가이드 토글 */}
               <div className="bg-white border border-[#e0e1ef] rounded-xl overflow-hidden">
@@ -3276,9 +3010,9 @@ const App: React.FC = () => {
                       {liveJobStatus === 'done'  && <CheckCircle2 size={13} className="shrink-0" />}
                       {liveJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
-                        submitting: softcExtVersion ? `softc.one에서 수집 중... (크롬 확장)${liveProgressMsg ? ` · ${liveProgressMsg}` : ''}` : softcLocalRunning ? 'softc.one에서 수집 중... (headless=False Chrome)' : 'softc.one에서 수집 중... (Playwright)',
+                        submitting: `softc.one에서 수집 중... (크롬 확장)${liveProgressMsg ? ` · ${liveProgressMsg}` : ''}`,
                         done:       '완료! 아래에서 결과를 확인하세요.',
-                        error:      liveErrorMsg ? `오류: ${liveErrorMsg}` : '백엔드 연결 실패 또는 수집 오류',
+                        error:      liveErrorMsg ? `오류: ${liveErrorMsg}` : '수집 오류',
                         idle:       '',
                       }[liveJobStatus]}</span>
                     </div>
@@ -3313,7 +3047,7 @@ const App: React.FC = () => {
                   <div className="mt-auto">
                     <button
                       onClick={handleLiveRequest}
-                      disabled={liveJobStatus === 'submitting' || (!softcExtVersion && !softcLocalRunning && !localAgentRunning)}
+                      disabled={liveJobStatus === 'submitting' || !softcExtVersion}
                       className="w-full bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white py-3.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2.5 transition-all active:scale-95"
                     >
                       {liveJobStatus === 'submitting'
@@ -3833,19 +3567,8 @@ const App: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-[22px] font-bold text-[#0f0f23] tracking-tight">Instagram 릴스 분석</h2>
-                  <p className="text-[13px] text-[#5a5a7a] mt-1">로컬 서버를 통해 릴스 조회수·좋아요·댓글 수집</p>
+                  <p className="text-[13px] text-[#5a5a7a] mt-1">크롬 확장으로 내 크롬에서 릴스 조회수·좋아요·댓글 수집</p>
                 </div>
-                {igLocalRunning ? (
-                  <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
-                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                    <span className="text-xs text-emerald-600 font-medium">로컬 에이전트 연결됨 (port 8003)</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 px-3 py-1.5 bg-amber-500/10 border border-amber-500/20 rounded-lg">
-                    <span className="w-1.5 h-1.5 bg-amber-400 rounded-full" />
-                    <span className="text-xs text-amber-400 font-medium">로컬 에이전트 필요</span>
-                  </div>
-                )}
               </div>
 
               {/* 크롬 확장(테스트) 상태 */}
@@ -3864,128 +3587,15 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              {/* Instagram 에이전트 설치 배너 */}
-              {!socialExtReady && !igLocalRunning && (
-                <div className="bg-orange-500/5 border border-orange-200 rounded-xl p-4 flex items-start gap-3">
-                  <AlertCircle size={16} className="text-orange-600 mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-orange-300">Instagram 로컬 에이전트가 필요합니다</p>
-                    <p className="text-xs text-[#5a5a7a] mt-1">
-                      PC에 에이전트를 설치하면 Chrome으로 직접 수집합니다. GitHub 토큰 없이 즉시 사용 가능합니다.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setShowInstagramInstallModal(true)}
-                    className="shrink-0 px-3 py-1.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-medium rounded-lg transition-colors"
-                  >
-                    설치하기
-                  </button>
-                </div>
-              )}
-              {igLocalRunning && (
-                <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                  <span className="text-xs text-emerald-600 font-medium">로컬 에이전트 연결됨 (port 8003)</span>
-                </div>
-              )}
 
-              {/* Instagram 에이전트 설치 모달 */}
-              {showInstagramInstallModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-                  <div className="bg-white border border-[#d4d5e2] rounded-2xl p-7 w-full max-w-md mx-4 shadow-2xl">
-                    <div className="flex items-center justify-between mb-5">
-                      <h3 className="text-base font-semibold text-[#0f0f23] flex items-center gap-2">
-                        <ShieldCheck size={18} className="text-orange-600" />
-                        TubeMetric Instagram Scraper 설치
-                      </h3>
-                      <button onClick={() => { setShowInstagramInstallModal(false); setWaitingForInstagramAgent(false); }} className="text-[#8888a8] hover:text-[#1a1a2e]">
-                        <X size={18} />
-                      </button>
-                    </div>
-                    <div className="space-y-4 text-xs text-[#5a5a7a]">
-                      <p>라이브 지표 · Instagram · TikTok 분석에 필요한 모든 에이전트를 한 번에 설치합니다.</p>
-                      <div className="bg-[#f0f0f8] rounded-lg p-3 space-y-1.5">
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> Python 런타임 및 모든 패키지 내장</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> 라이브 지표(8001) + Instagram·TikTok(8003) 동시 설치</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> Windows 시작 시 자동 실행</p>
-                        <p className="flex items-center gap-2"><Info size={13} className="text-[#8888a8]" /> PC에 Chrome이 설치되어 있어야 합니다</p>
-                      </div>
-                    </div>
-                    <div className="mt-6 space-y-2">
-                      {(detectOS() === 'windows' || detectOS() === 'other') && (
-                        <a
-                          href={ALL_INSTALLER_URLS.windows}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForInstagramAgent(true);
-                            const stop = waitForInstagramAgent(() => {
-                              setIgLocalRunning(true);
-                              setShowInstagramInstallModal(false);
-                              setWaitingForInstagramAgent(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          Windows용 설치파일 다운로드 (.exe)
-                        </a>
-                      )}
-                      {(detectOS() === 'macos' || detectOS() === 'other') && (
-                        <a
-                          href={ALL_INSTALLER_URLS.macos}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForInstagramAgent(true);
-                            const stop = waitForInstagramAgent(() => {
-                              setIgLocalRunning(true);
-                              setShowInstagramInstallModal(false);
-                              setWaitingForInstagramAgent(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-[#eeeffe] hover:bg-violet-100 text-violet-700 text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          macOS용 설치파일 다운로드 (.pkg)
-                        </a>
-                      )}
-                    </div>
-                    {waitingForInstagramAgent && (
-                      <div className="mt-4 flex items-center gap-2 text-xs text-[#8888a8]">
-                        <Loader2 size={13} className="animate-spin" />
-                        설치 후 에이전트 연결 대기 중... (자동으로 감지됩니다)
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
 
               {/* 작동 방식 안내 */}
               <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 space-y-3">
                 <p className="text-xs font-medium text-[#5a5a7a] flex items-center gap-2"><Activity size={13} className="text-violet-600" /> 작동 방식</p>
-                {igLocalRunning ? (
-                  <div className="space-y-1.5 text-xs text-[#5a5a7a]">
-                    <p>① 아래에서 계정을 입력하고 <strong className="text-[#5a5a7a]">릴스 수집</strong>을 클릭합니다.</p>
-                    <p>② 로컬 PC의 <code className="bg-white/8 px-1.5 py-0.5 rounded">instagram_server.py</code>(port 8003)가 Chrome으로 릴스 탭 직접 크롤링.</p>
-                    <p>③ 완료 시 결과가 바로 아래 패널에 표시됩니다.</p>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 text-xs text-[#5a5a7a]">
-                    <p>① 아래에서 계정을 입력하고 <strong className="text-[#5a5a7a]">수집 요청</strong>을 클릭합니다.</p>
-                    <p>② GitHub <code className="bg-white/8 px-1.5 py-0.5 rounded">results/queue/</code>에 요청 파일이 생성됩니다.</p>
-                    <p>③ 로컬 PC의 <code className="bg-white/8 px-1.5 py-0.5 rounded">local_server.py</code>가 감지 → Chrome으로 릴스 탭 직접 크롤링.</p>
-                    <p>④ 완료 후 GitHub에 결과 push → 아래 결과 패널에 자동 반영.</p>
-                  </div>
-                )}
-                <div className="border-t border-[#e0e1ef] pt-3 text-xs space-y-1">
-                  {igLocalRunning ? (
-                    <p className="text-emerald-600">로컬 에이전트 연결됨 — GitHub 토큰 없이 즉시 수집 가능합니다.</p>
-                  ) : (
-                    <p className="text-[#5a5a7a]">로컬 PC에서 실제 Chrome을 실행하므로 봇 감지 없이 공개 계정을 수집합니다.</p>
-                  )}
+                <div className="space-y-1.5 text-xs text-[#5a5a7a]">
+                  <p>① 크롬에서 instagram.com 에 로그인해 둡니다.</p>
+                  <p>② 아래에서 계정을 입력하고 <strong className="text-[#5a5a7a]">릴스 수집</strong>을 클릭하면 작은 크롬 창이 열려 수집하고 자동으로 닫힙니다.</p>
+                  <p>③ 완료 시 결과가 바로 아래 패널에 표시됩니다.</p>
                 </div>
               </div>
 
@@ -4047,20 +3657,6 @@ const App: React.FC = () => {
                       </div>
                     </div>
                     <p className="text-[10px] text-[#1a1a2e]">최신 릴스부터 수집합니다. 많을수록 시간이 오래 걸립니다.</p>
-                    <div className="border-t border-[#e0e1ef] pt-3 space-y-2">
-                      <p className="text-xs text-[#5a5a7a]">Headless 모드</p>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => setIgHeadless(true)}
-                          className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-all ${igHeadless ? 'bg-pink-600 text-white' : 'bg-[#f0f0f8] text-[#8888a8] hover:bg-[#eaeaf4]'}`}
-                        >ON</button>
-                        <button
-                          onClick={() => setIgHeadless(false)}
-                          className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-all ${!igHeadless ? 'bg-[#eeeffe] text-violet-700' : 'bg-[#f0f0f8] text-[#8888a8] hover:bg-[#eaeaf4]'}`}
-                        >OFF</button>
-                      </div>
-                      <p className="text-[10px] text-[#1a1a2e]">OFF 시 브라우저 창이 열림 (좋아요·댓글 수집 불안정 시 사용)</p>
-                    </div>
                   </div>
 
                   {/* Status */}
@@ -4075,10 +3671,10 @@ const App: React.FC = () => {
                       {igJobStatus === 'done'  && <CheckCircle2 size={13} className="shrink-0" />}
                       {igJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
-                        submitting: socialExtReady ? `수집 중... (크롬 확장)${igProgressMsg ? ` · ${igProgressMsg}` : ''}` : igLocalRunning ? '수집 중...' : '요청 전송 중...',
+                        submitting: `수집 중... (크롬 확장)${igProgressMsg ? ` · ${igProgressMsg}` : ''}`,
                         pending:    '로컬 서버 처리 중... (10초마다 확인)',
                         done:       '완료! 아래에서 결과를 확인하세요.',
-                        error:      socialExtReady ? `수집 실패${igProgressMsg ? ` — ${igProgressMsg}` : ''}` : igLocalRunning ? '수집 실패 — instagram_server.py 실행 여부 확인' : '요청 실패 — 백엔드 연결 또는 local_server.py 실행 여부 확인',
+                        error:      `수집 실패${igProgressMsg ? ` — ${igProgressMsg}` : ''}`,
                         idle:       '',
                       }[igJobStatus]}</span>
                     </div>
@@ -4087,13 +3683,13 @@ const App: React.FC = () => {
                   <div className="mt-auto">
                     <button
                       onClick={handleIgRequest}
-                      disabled={igJobStatus === 'submitting' || igJobStatus === 'pending'}
+                      disabled={igJobStatus === 'submitting' || igJobStatus === 'pending' || !socialExtReady}
                       className="w-full bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white py-3.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2.5 transition-all active:scale-95"
                     >
                       {(igJobStatus === 'submitting' || igJobStatus === 'pending')
                         ? <Loader2 className="animate-spin" size={16} />
                         : <Instagram size={16} />}
-                      {igJobStatus === 'pending' ? '로컬 서버 처리 대기 중...' : (socialExtReady || igLocalRunning) ? '릴스 수집' : '수집 요청 전송'}
+                      {socialExtReady ? '릴스 수집' : '크롬 확장 필요'}
                     </button>
                   </div>
                 </div>
@@ -4179,19 +3775,8 @@ const App: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-[22px] font-bold text-[#0f0f23] tracking-tight">TikTok 영상 분석</h2>
-                  <p className="text-[13px] text-[#5a5a7a] mt-1">클라우드 백엔드(yt-dlp)를 통해 조회수·좋아요·댓글 수집</p>
+                  <p className="text-[13px] text-[#5a5a7a] mt-1">크롬 확장으로 내 크롬에서 조회수·좋아요·댓글 수집</p>
                 </div>
-                {isBackendAvailable() ? (
-                  <div className="flex items-center gap-2 px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg">
-                    <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                    <span className="text-xs text-emerald-600 font-medium">클라우드 연결</span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 px-3 py-1.5 bg-red-500/10 border border-red-500/20 rounded-lg">
-                    <span className="w-1.5 h-1.5 bg-red-400 rounded-full" />
-                    <span className="text-xs text-red-600 font-medium">백엔드 필요</span>
-                  </div>
-                )}
               </div>
 
               {/* 크롬 확장(테스트) 상태 */}
@@ -4210,141 +3795,16 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              {/* 에이전트 상태 배너 */}
-              {!socialExtReady && !igLocalRunning && (
-                <div className="bg-cyan-500/5 border border-cyan-200 rounded-xl p-4 flex items-start gap-3">
-                  <AlertCircle size={16} className="text-cyan-700 mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-cyan-300">TikTok 로컬 에이전트가 필요합니다</p>
-                    <p className="text-xs text-[#5a5a7a] mt-1">
-                      PC에 에이전트를 설치하면 Chrome으로 직접 수집합니다. 고정됨 영상 제외 평균 조회수 계산.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setShowTikTokInstallModal(true)}
-                    className="shrink-0 px-3 py-1.5 bg-cyan-500 hover:bg-cyan-600 text-white text-xs font-medium rounded-lg transition-colors"
-                  >
-                    설치하기
-                  </button>
-                </div>
-              )}
-              {!socialExtReady && igLocalRunning && !tkAgentReady && (
-                <div className="bg-amber-500/5 border border-amber-500/20 rounded-xl p-4 flex items-start gap-3">
-                  <AlertCircle size={16} className="text-amber-400 mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-amber-300">에이전트 업데이트가 필요합니다</p>
-                    <p className="text-xs text-[#5a5a7a] mt-1">
-                      현재 설치된 에이전트가 TikTok 수집을 지원하지 않습니다. 최신 버전으로 재설치하세요.
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setShowTikTokInstallModal(true)}
-                    className="shrink-0 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium rounded-lg transition-colors"
-                  >
-                    업데이트
-                  </button>
-                </div>
-              )}
 
-              {/* TikTok 설치 모달 */}
-              {showTikTokInstallModal && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-                  <div className="bg-white border border-[#d4d5e2] rounded-2xl p-7 w-full max-w-md mx-4 shadow-2xl">
-                    <div className="flex items-center justify-between mb-5">
-                      <h3 className="text-base font-semibold text-[#0f0f23] flex items-center gap-2">
-                        <ShieldCheck size={18} className="text-cyan-700" />
-                        TubeMetric TikTok 에이전트 설치
-                      </h3>
-                      <button onClick={() => { setShowTikTokInstallModal(false); setWaitingForTikTokInstall(false); }} className="text-[#8888a8] hover:text-[#1a1a2e]">
-                        <X size={18} />
-                      </button>
-                    </div>
-                    <div className="space-y-4 text-xs text-[#5a5a7a]">
-                      <p>라이브 지표 · Instagram · TikTok 분석에 필요한 모든 에이전트를 한 번에 설치합니다.</p>
-                      <div className="bg-[#f0f0f8] rounded-lg p-3 space-y-1.5">
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> Python 런타임 및 모든 패키지 내장</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> 라이브 지표(8001) + Instagram·TikTok(8003) 동시 설치</p>
-                        <p className="flex items-center gap-2"><CheckCircle2 size={13} className="text-emerald-600" /> yt-dlp 쿠키 방식 — bot 감지 우회</p>
-                        <p className="flex items-center gap-2"><Info size={13} className="text-[#8888a8]" /> PC에 Chrome이 설치되어 있어야 합니다</p>
-                      </div>
-                    </div>
-                    <div className="mt-6 space-y-2">
-                      {(detectOS() === 'windows' || detectOS() === 'other') && (
-                        <a
-                          href={ALL_INSTALLER_URLS.windows}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForTikTokInstall(true);
-                            const stop = waitForInstagramAgent(() => {
-                              setIgLocalRunning(true);
-                              checkInstagramAgentTikTokSupport().then(ok => setTkAgentReady(ok));
-                              setShowTikTokInstallModal(false);
-                              setWaitingForTikTokInstall(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          Windows용 설치파일 다운로드 (.exe)
-                        </a>
-                      )}
-                      {(detectOS() === 'macos' || detectOS() === 'other') && (
-                        <a
-                          href={ALL_INSTALLER_URLS.macos}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            setWaitingForTikTokInstall(true);
-                            const stop = waitForInstagramAgent(() => {
-                              setIgLocalRunning(true);
-                              checkInstagramAgentTikTokSupport().then(ok => setTkAgentReady(ok));
-                              setShowTikTokInstallModal(false);
-                              setWaitingForTikTokInstall(false);
-                            });
-                            setTimeout(stop, 180000);
-                          }}
-                          className="flex items-center justify-center gap-2 w-full py-2.5 bg-[#eeeffe] hover:bg-violet-100 text-violet-700 text-sm font-medium rounded-lg transition-colors"
-                        >
-                          <Download size={15} />
-                          macOS용 설치파일 다운로드 (.pkg)
-                        </a>
-                      )}
-                    </div>
-                    {waitingForTikTokInstall && (
-                      <div className="mt-4 flex items-center gap-2 text-xs text-[#8888a8]">
-                        <Loader2 size={13} className="animate-spin" />
-                        설치 후 에이전트 연결 대기 중... (자동으로 감지됩니다)
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-              {tkAgentReady && (
-                <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
-                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
-                  <span className="text-xs text-emerald-600 font-medium">TikTok 에이전트 연결됨</span>
-                </div>
-              )}
 
               {/* 작동 방식 */}
               <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 space-y-3">
                 <p className="text-xs font-medium text-[#5a5a7a] flex items-center gap-2"><Activity size={13} className="text-cyan-500" /> 작동 방식</p>
-                {tkAgentReady ? (
-                  <div className="space-y-1.5 text-xs text-[#5a5a7a]">
-                    <p>① 아래에서 TikTok 계정을 입력하고 <strong className="text-[#5a5a7a]">수집 시작</strong>을 클릭합니다.</p>
-                    <p>② 로컬 에이전트가 Chrome으로 TikTok 프로필을 직접 크롤링합니다.</p>
-                    <p>③ 고정됨(Pinned) 영상은 제외하고 평균 조회수를 계산합니다.</p>
-                    <p>④ 완료 시 결과가 바로 아래 패널에 표시됩니다.</p>
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 text-xs text-[#5a5a7a]">
-                    <p>① 위 배너에서 TikTok 로컬 에이전트를 설치합니다.</p>
-                    <p>② 에이전트 실행 후 TikTok 계정을 입력하고 수집을 시작합니다.</p>
-                    <p>③ Chrome으로 직접 크롤링하므로 bot 감지를 우회합니다.</p>
-                  </div>
-                )}
+                <div className="space-y-1.5 text-xs text-[#5a5a7a]">
+                  <p>① 아래에서 TikTok 계정을 입력하고 <strong className="text-[#5a5a7a]">수집 시작</strong>을 클릭합니다.</p>
+                  <p>② 작은 크롬 창이 열려 TikTok 이 스스로 받는 영상 목록 데이터를 읽고, 끝나면 자동으로 닫힙니다.</p>
+                  <p>③ 고정됨(Pinned) 영상은 제외하고 평균 조회수를 계산합니다.</p>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 xl:grid-cols-5 gap-5">
@@ -4406,18 +3866,6 @@ const App: React.FC = () => {
                     <p className="text-[10px] text-[#1a1a2e]">최신 영상부터 수집합니다. 많을수록 시간이 오래 걸립니다.</p>
 
                     {/* Headless toggle */}
-                    {tkAgentReady && (
-                      <div className="border-t border-[#e0e1ef] pt-3 space-y-2">
-                        <p className="text-xs text-[#5a5a7a]">Headless 모드</p>
-                        <div className="flex gap-2">
-                          <button onClick={() => setTkHeadless(true)}
-                            className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-all ${tkHeadless ? 'bg-cyan-600 text-white' : 'bg-[#f0f0f8] text-[#8888a8] hover:bg-[#eaeaf4]'}`}>ON</button>
-                          <button onClick={() => setTkHeadless(false)}
-                            className={`flex-1 py-1.5 rounded-lg text-xs font-medium transition-all ${!tkHeadless ? 'bg-[#eeeffe] text-violet-700' : 'bg-[#f0f0f8] text-[#8888a8] hover:bg-[#eaeaf4]'}`}>OFF</button>
-                        </div>
-                        <p className="text-[10px] text-[#1a1a2e]">OFF 시 브라우저 창이 열림 (수집 불안정 시 사용)</p>
-                      </div>
-                    )}
                   </div>
 
                   {/* Status */}
@@ -4431,9 +3879,9 @@ const App: React.FC = () => {
                       {tkJobStatus === 'done'  && <CheckCircle2 size={13} className="shrink-0" />}
                       {tkJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
-                        submitting: socialExtReady ? `크롬 확장으로 수집 중...${tkProgressMsg ? ` · ${tkProgressMsg}` : ''}` : '로컬 에이전트로 수집 중...',
+                        submitting: `크롬 확장으로 수집 중...${tkProgressMsg ? ` · ${tkProgressMsg}` : ''}`,
                         done:       '완료! 아래에서 결과를 확인하세요.',
-                        error:      socialExtReady ? `수집 실패${tkProgressMsg ? ` — ${tkProgressMsg}` : ''}` : '수집 실패 — 에이전트 오류 발생. 재시도하거나 Headless OFF로 전환해보세요.',
+                        error:      `수집 실패${tkProgressMsg ? ` — ${tkProgressMsg}` : ''}`,
                         idle:       '',
                       }[tkJobStatus]}</span>
                     </div>
@@ -4442,13 +3890,13 @@ const App: React.FC = () => {
                   <div className="mt-auto">
                     <button
                       onClick={handleTkRequest}
-                      disabled={tkJobStatus === 'submitting' || (!socialExtReady && !tkAgentReady)}
+                      disabled={tkJobStatus === 'submitting' || !socialExtReady}
                       className="w-full bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white py-3.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2.5 transition-all active:scale-95"
                     >
                       {tkJobStatus === 'submitting'
                         ? <Loader2 className="animate-spin" size={16} />
                         : <Music size={16} />}
-                      {tkJobStatus === 'submitting' ? '수집 중...' : (socialExtReady || tkAgentReady) ? '수집 시작' : igLocalRunning ? '업데이트 필요' : '에이전트 필요'}
+                      {tkJobStatus === 'submitting' ? '수집 중...' : socialExtReady ? '수집 시작' : '크롬 확장 필요'}
                     </button>
                   </div>
                 </div>
@@ -4785,7 +4233,6 @@ const App: React.FC = () => {
                           const stop = waitForLocalAgent(() => {
                             setLocalAgentRunning(true);
                             setWaitingForAgent(false);
-                            checkInstagramAgentTikTokSupport().then(ok => { setIgLocalRunning(ok); setTkAgentReady(ok); });
                           });
                           setTimeout(stop, 300000);
                         }}
@@ -4804,7 +4251,6 @@ const App: React.FC = () => {
                           const stop = waitForLocalAgent(() => {
                             setLocalAgentRunning(true);
                             setWaitingForAgent(false);
-                            checkInstagramAgentTikTokSupport().then(ok => { setIgLocalRunning(ok); setTkAgentReady(ok); });
                           });
                           setTimeout(stop, 300000);
                         }}
@@ -4830,13 +4276,13 @@ const App: React.FC = () => {
                     <p className="text-sm font-semibold text-[#0f0f23]">에이전트 연결 상태</p>
                     {[
                       { label: '라이브 지표 에이전트', port: '8001', ok: localAgentRunning },
-                      { label: 'Instagram · TikTok 에이전트', port: '8003', ok: igLocalRunning },
+                      { label: '크롬 확장 (라이브 지표 · Instagram · TikTok)', port: softcExtVersion ? `v${softcExtVersion}` : 'ext', ok: !!softcExtVersion },
                     ].map(({ label, port, ok }) => (
                       <div key={port} className="flex items-center justify-between py-2 border-b border-[#f0f0f8] last:border-0">
                         <div className="flex items-center gap-2.5 text-xs text-[#5a5a7a]">
                           <span className={`w-2 h-2 rounded-full shrink-0 ${ok ? 'bg-emerald-400 animate-pulse' : 'bg-[#d0d0e8]'}`} />
                           <span>{label}</span>
-                          <span className="text-[#c0c0d8] font-mono">:{port}</span>
+                          <span className="text-[#c0c0d8] font-mono">{/^\d+$/.test(port) ? `:${port}` : port}</span>
                         </div>
                         <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${ok ? 'text-emerald-700 bg-emerald-50' : 'text-[#9090b0] bg-[#f0f0f8]'}`}>
                           {ok ? '연결됨' : '미연결'}
