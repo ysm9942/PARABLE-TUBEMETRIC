@@ -12,6 +12,15 @@
     return /json|x-component|text\/plain/i.test(ct || '') || /\/api\//i.test(url);
   };
 
+  // 관계도 등 데이터 추출용 전체 본문 (최대 20개 · 2MB)
+  const BODIES = (window.__SOFTC_BODIES__ = []);
+  const keepBody = (url, ct, body) => {
+    if (!body || body.length > 2_000_000) return;
+    if (!/json|x-component/i.test(ct || '') && !/^\s*[\[{]/.test(body)) return;
+    if (BODIES.length >= 20) BODIES.shift();
+    BODIES.push({ url, body, at: Date.now() });
+  };
+
   const push = (entry) => {
     if (CAP.length >= MAX) CAP.shift();
     CAP.push(entry);
@@ -27,6 +36,7 @@
       const ct = res.headers.get('content-type') || '';
       if (interesting(url, ct)) {
         res.clone().text().then((body) => {
+          keepBody(url, ct, body);
           push({ via: 'fetch', url: new URL(url, location.href).href, method, status: res.status, contentType: ct, size: body.length, preview: body.slice(0, 3000), at: Date.now() });
         }).catch(() => {});
       }
@@ -47,6 +57,7 @@
         const ct = this.getResponseHeader('content-type') || '';
         if (interesting(m.url, ct) && (this.responseType === '' || this.responseType === 'text')) {
           const body = this.responseText || '';
+          keepBody(m.url, ct, body);
           push({ via: 'xhr', url: new URL(m.url, location.href).href, method: m.method, status: this.status, contentType: ct, size: body.length, preview: body.slice(0, 3000), at: Date.now() });
         }
       } catch (_) {}

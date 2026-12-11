@@ -334,51 +334,190 @@ async function crawlStreams(payload, progress) {
 }
 
 // ── 관계도(overlap) ───────────────────────────────────────────────────────────
-// softc_server.py 의 _parse_overlap_html 과 같은 규칙으로 렌더링된 DOM 을 파싱한다.
+// 우선순위
+//   1) 페이지가 받은 내부 데이터(JSON / Next.js RSC 스트림)에서 노드·링크 지표를 찾는다.
+//   2) 렌더링된 SVG 그래프를 정밀 파싱한다.
+//        노드  g[data-node-id="{id},{platform}"]  → transform 좌표, circle r, text 이름, image href
+//        엣지  line.network-link-enter            → 양 끝 좌표를 노드 좌표와 매칭, stroke-width = 강도
+//        중심 채널 엣지 rgb(99,102,241) · 그 밖의 엣지 rgb(148,163,184)
+//   3) 오른쪽 순위표(a[href*='/overlap'] 안의 숫자)에서 이 채널 중 %, 상대 채널 중 %, Lift, 관계 강도를 보탠다.
 function parseOverlapPage(creatorId, platform) {
-  const PLAT_NORM = { naverchzzk: 'chzzk', afreeca: 'soop' };
+  const PLAT_NORM = { naverchzzk: 'chzzk', afreeca: 'soop', soop: 'soop', chzzk: 'chzzk' };
+  const norm = (p) => PLAT_NORM[String(p || '').toLowerCase()] || String(p || '').toLowerCase() || platform;
   const soopLogo = (cid) => { const low = String(cid || '').toLowerCase(); return low ? `https://stimg.sooplive.com/LOGO/${low.slice(0, 2)}/${low}/${low}.jpg` : ''; };
-  const nodes = [];
-  const links = [];
-  const seen = new Set();
-  let centerLabel = creatorId;
-  let centerImage = platform === 'soop' ? soopLogo(creatorId) : '';
+  const num = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(/,/g, '')); return isNaN(n) ? null : n; };
+  const lc = (x) => String(x || '').toLowerCase();
+  const me = lc(creatorId);
+
+  // ── 2) SVG ──
+  const svgNodes = new Map();
+  let svg = null;
   for (const g of document.querySelectorAll('g[data-node-id]')) {
-    const did = (g.getAttribute('data-node-id') || '').split(',')[0].trim();
-    if (did && did === creatorId) {
-      const img = g.querySelector('image');
-      const href = img && (img.getAttribute('href') || img.getAttribute('xlink:href'));
-      if (href) centerImage = href;
-      const txt = g.querySelector('text');
-      if (txt && txt.textContent.trim()) centerLabel = txt.textContent.trim();
-      break;
-    }
+    const [rawId, rawPlat] = (g.getAttribute('data-node-id') || '').split(',');
+    const id = (rawId || '').trim();
+    if (!id || svgNodes.has(lc(id))) continue;
+    const tm = (g.getAttribute('transform') || '').match(/translate\(\s*([-\d.e]+)[ ,]+([-\d.e]+)\s*\)/);
+    const circle = g.querySelector('circle');
+    const img = g.querySelector('image');
+    const txt = g.querySelector('text');
+    svgNodes.set(lc(id), {
+      id, platform: norm(rawPlat),
+      x: tm ? parseFloat(tm[1]) : null, y: tm ? parseFloat(tm[2]) : null,
+      r: circle ? num(circle.getAttribute('r')) : null,
+      fill: circle ? (circle.getAttribute('fill') || '') : '',
+      label: txt ? txt.textContent.trim() : id,
+      image: img ? (img.getAttribute('href') || img.getAttribute('xlink:href') || '') : '',
+    });
+    if (!svg) svg = g.ownerSVGElement;
   }
-  nodes.push({ id: creatorId, label: centerLabel, platform, image: centerImage, value: 0, isCenter: true, thisPct: null, otherPct: null, lift: null, strength: null });
-  seen.add(creatorId);
+  const svgList = [...svgNodes.values()];
+  // 중심 채널: ID 일치 → 없으면 반지름이 가장 큰 노드
+  let center = svgNodes.get(me) || null;
+  if (!center && svgList.length) center = svgList.reduce((a, b2) => ((b2.r || 0) > (a.r || 0) ? b2 : a));
+  const centerId = center ? center.id : creatorId;
+
+  const nearest = (x, y) => {
+    let best = null, bd = Infinity;
+    for (const n of svgList) {
+      if (n.x == null) continue;
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < bd) { bd = d; best = n; }
+    }
+    return bd <= 2 ? best : null;
+  };
+  const svgLinks = [];
+  const linkKey = new Set();
+  const lines = svg ? svg.querySelectorAll('line') : document.querySelectorAll('line.network-link-enter');
+  for (const ln of lines) {
+    const x1 = num(ln.getAttribute('x1')), y1 = num(ln.getAttribute('y1')), x2 = num(ln.getAttribute('x2')), y2 = num(ln.getAttribute('y2'));
+    if ([x1, y1, x2, y2].some((v) => v == null)) continue;
+    const s1 = nearest(x1, y1), s2 = nearest(x2, y2);
+    if (!s1 || !s2 || s1 === s2) continue;
+    const k = [lc(s1.id), lc(s2.id)].sort().join('|');
+    if (linkKey.has(k)) continue;
+    linkKey.add(k);
+    const stroke = (ln.getAttribute('stroke') || '').replace(/\s/g, '');
+    const isCenterLink = lc(s1.id) === lc(centerId) || lc(s2.id) === lc(centerId) || stroke === 'rgb(99,102,241)';
+    svgLinks.push({ source: s1.id, target: s2.id, weight: num(ln.getAttribute('stroke-width')) || 1, kind: isCenterLink ? 'center' : 'other' });
+  }
+
+  // ── 3) 순위표 ──
+  const table = new Map();
   for (const a of document.querySelectorAll("a[href*='/overlap']")) {
     const m = (a.getAttribute('href') || '').match(/\/channel\/([^/]+)\/([^/?#]+)\/overlap/);
     if (!m) continue;
-    const plat = PLAT_NORM[m[1]] || m[1];
     const cid = decodeURIComponent(m[2]);
-    if (!cid || cid === creatorId || seen.has(cid)) continue;
-    const btn = a.querySelector('button');
-    if (!btn) continue;
-    const nameEl = btn.querySelector('span.truncate');
-    const imgEl = btn.querySelector('img');
+    if (!cid || lc(cid) === lc(centerId) || table.has(lc(cid))) continue;
+    const box = a.querySelector('button') || a;
     const nums = [];
-    for (const sp of btn.querySelectorAll('span.mono-font')) {
-      const v = parseFloat((sp.textContent || '').trim().replace(/,/g, ''));
-      if (!isNaN(v)) nums.push(v);
+    for (const sp of box.querySelectorAll('span.mono-font, [class*="mono"]')) {
+      const v = num((sp.textContent || '').trim().replace(/[%x×]/g, ''));
+      if (v != null) nums.push(v);
     }
+    const nameEl = box.querySelector('span.truncate');
+    const imgEl = box.querySelector('img');
     const mt = (nums.length >= 4 ? nums.slice(-4) : nums).concat([null, null, null, null]).slice(0, 4);
-    const [thisPct, otherPct, lift, strength] = mt;
-    const val = strength != null ? Number(strength) : 0;
-    seen.add(cid);
-    nodes.push({ id: cid, label: nameEl ? nameEl.textContent.trim() : cid, platform: plat, image: (imgEl && imgEl.getAttribute('src')) || (plat === 'soop' ? soopLogo(cid) : ''), value: val, isCenter: false, thisPct, otherPct, lift, strength });
-    links.push({ source: creatorId, target: cid, weight: val });
+    table.set(lc(cid), { id: cid, platform: norm(m[1]), label: nameEl ? nameEl.textContent.trim() : '', image: imgEl ? imgEl.getAttribute('src') || '' : '', thisPct: mt[0], otherPct: mt[1], lift: mt[2], strength: mt[3] });
   }
-  return { nodes, links, ready: document.querySelectorAll("a[href*='/overlap'] button").length };
+
+  // ── 1) 내부 데이터 (JSON 응답 · RSC) ──
+  const known = new Set([...svgNodes.keys(), ...table.keys(), me]);
+  const dataMetrics = new Map();
+  const dataLinks = [];
+  let dataSource = '';
+  const texts = [];
+  for (const b of (window.__SOFTC_BODIES__ || [])) texts.push(b.body);
+  try { for (const c of (self.__next_f || [])) if (c && typeof c[1] === 'string') texts.push(c[1]); } catch (_) {}
+  const idKeys = ['id', 'channelId', 'channel_id', 'creatorId', 'creator_id', 'userId', 'user_id', 'bjId', 'bj_id', 'streamerId', 'loginId', 'channel'];
+  const idOf = (o) => { for (const k of idKeys) { const v = o[k]; if (typeof v === 'string' && known.has(lc(v))) return v; if (v && typeof v === 'object' && typeof v.id === 'string' && known.has(lc(v.id))) return v.id; } return ''; };
+  const endId = (v) => (typeof v === 'string' ? v : v && typeof v === 'object' ? (v.id || v.channelId || '') : '');
+  const pickMetrics = (o) => {
+    const out = {};
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v !== 'number') continue;
+      const kl = k.toLowerCase();
+      if (/lift/.test(kl)) out.lift = v;
+      else if (/strength|score|weight|jaccard|similar/.test(kl)) out.strength = out.strength ?? v;
+      else if (/(this|source|self|my|a)_?(pct|percent|ratio|rate|share)|(pct|ratio|share)_?(this|source|a)$/.test(kl)) out.thisPct = v;
+      else if (/(other|target|their|b)_?(pct|percent|ratio|rate|share)|(pct|ratio|share)_?(other|target|b)$/.test(kl)) out.otherPct = v;
+      else if (/overlap|common|shared|count|users|viewers|chatters/.test(kl)) out.shared = out.shared ?? v;
+    }
+    return out;
+  };
+  const visit = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 40) return;
+    if (Array.isArray(o)) { for (const v of o) visit(v, depth + 1); return; }
+    const src = endId(o.source ?? o.from ?? o.a), tgt = endId(o.target ?? o.to ?? o.b);
+    if (src && tgt && known.has(lc(src)) && known.has(lc(tgt))) {
+      const m = pickMetrics(o);
+      dataLinks.push({ source: src, target: tgt, weight: m.strength ?? m.lift ?? m.shared ?? 1, ...m });
+    } else {
+      const id = idOf(o);
+      if (id) {
+        const m = pickMetrics(o);
+        if (Object.keys(m).length) dataMetrics.set(lc(id), { ...(dataMetrics.get(lc(id)) || {}), ...m });
+      }
+    }
+    for (const k in o) visit(o[k], depth + 1);
+  };
+  const tryParse = (t) => { try { return JSON.parse(t); } catch (_) { return undefined; } };
+  for (const raw of texts) {
+    if (!raw || raw.length > 8_000_000) continue;
+    if (![...known].some((k) => k && raw.toLowerCase().includes(k))) continue;
+    const whole = tryParse(raw);
+    if (whole !== undefined) { visit(whole, 0); continue; }
+    // RSC: 줄마다 "id:JSON" 형식
+    for (const line of raw.split('\n')) {
+      const i = line.indexOf(':');
+      const v = tryParse(i >= 0 ? line.slice(i + 1) : line);
+      if (v !== undefined) visit(v, 0);
+    }
+  }
+  if (dataLinks.length || dataMetrics.size) dataSource = 'data';
+
+  // ── 병합 ──
+  const nodes = [];
+  const seen = new Set();
+  const centerSvg = center || {};
+  nodes.push({
+    id: centerId, label: centerSvg.label || centerId, platform: centerSvg.platform || platform,
+    image: centerSvg.image || (platform === 'soop' ? soopLogo(centerId) : ''), value: 0, isCenter: true,
+    thisPct: null, otherPct: null, lift: null, strength: null, x: centerSvg.x ?? null, y: centerSvg.y ?? null, r: centerSvg.r ?? null,
+  });
+  seen.add(lc(centerId));
+  const centerWeight = new Map();
+  for (const l of svgLinks) if (l.kind === 'center') centerWeight.set(lc(lc(l.source) === lc(centerId) ? l.target : l.source), l.weight);
+  const ids = [...svgNodes.keys(), ...table.keys(), ...dataMetrics.keys()];
+  for (const key of ids) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const sv = svgNodes.get(key) || {};
+    const tb = table.get(key) || {};
+    const dm = dataMetrics.get(key) || {};
+    const id = sv.id || tb.id || key;
+    const plat = sv.platform || tb.platform || platform;
+    const strength = tb.strength ?? dm.strength ?? null;
+    nodes.push({
+      id, label: sv.label || tb.label || id, platform: plat,
+      image: sv.image || tb.image || (plat === 'soop' ? soopLogo(id) : ''),
+      value: strength ?? centerWeight.get(key) ?? sv.r ?? 0,
+      isCenter: false,
+      thisPct: tb.thisPct ?? dm.thisPct ?? null,
+      otherPct: tb.otherPct ?? dm.otherPct ?? null,
+      lift: tb.lift ?? dm.lift ?? null,
+      strength,
+      edgeWidth: centerWeight.get(key) ?? null,
+      x: sv.x ?? null, y: sv.y ?? null, r: sv.r ?? null,
+      inGraph: svgNodes.has(key),
+    });
+  }
+  // 링크: 내부 데이터 > SVG. 중심 링크가 하나도 없으면 상대 노드마다 중심 링크를 만든다
+  let links = dataLinks.length ? dataLinks.map((l) => ({ ...l, kind: lc(l.source) === lc(centerId) || lc(l.target) === lc(centerId) ? 'center' : 'other' })) : svgLinks;
+  if (!links.some((l) => l.kind === 'center')) {
+    links = links.concat(nodes.filter((n) => !n.isCenter).map((n) => ({ source: centerId, target: n.id, weight: n.value || 1, kind: 'center' })));
+  }
+  const sig = svgList.map((n) => `${n.id}:${Math.round(n.x || 0)},${Math.round(n.y || 0)}`).join('|') + `#${svgLinks.length}`;
+  return { nodes, links, centerId, source: dataSource || (svgList.length ? 'svg' : table.size ? 'table' : ''), ready: svgList.length + table.size, svgNodes: svgList.length, svgLinks: svgLinks.length, sig };
 }
 
 async function crawlOverlap(payload, progress) {
@@ -417,16 +556,18 @@ async function crawlOverlap(payload, progress) {
             progress({ stage: 'challenge', message: 'Vercel 보안 검문소 통과 대기 중...' });
             if (!surfaced && Date.now() - start > 15000) { surfaced = true; await chrome.tabs.update(tabId, { active: true }).catch(() => {}); }
           } else if (probe && probe.path === expectedPath) {
-            graph = await run(tabId, parseOverlapPage, [creatorId, platform]).catch(() => null);
-            if (graph && graph.ready > 0) break;
+            const g2 = await run(tabId, parseOverlapPage, [creatorId, platform]).catch(() => null);
+            // 그래프가 그려지고 배치(force 레이아웃)가 멈출 때까지 기다린다
+            if (g2 && g2.ready > 0 && graph && graph.sig === g2.sig) { graph = g2; break; }
+            if (g2) graph = g2;
           }
           await sleep(1000);
         }
         if (!graph) throw new Guard.BlockedError('softc', '보안 검문소 통과 실패');
-        await sleep(1200);
-        graph = (await run(tabId, parseOverlapPage, [creatorId, platform]).catch(() => null)) || graph;
+        if (!graph.ready) throw new Error('관계도 그래프를 찾지 못했습니다. softc.one 페이지 구조가 바뀌었을 수 있습니다.');
         const others = graph.nodes.filter((n) => !n.isCenter);
-        return { platform, creatorId, period, periodStart, url, nodes: graph.nodes, links: graph.links, status: others.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString() };
+        const cid = graph.centerId || creatorId;
+        return { platform, creatorId: cid, period, periodStart, url, nodes: graph.nodes, links: graph.links, source: graph.source, layout: graph.svgNodes > 1 ? 'softc' : 'radial', status: others.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString() };
       },
     });
     const res = r.results[0] || { status: 'error', error: '결과 없음', nodes: [], links: [] };

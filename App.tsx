@@ -3241,11 +3241,24 @@ const App: React.FC = () => {
               const pos: Record<string, { x: number; y: number }> = {};
               if (center) pos[center.id] = { x: cx, y: cy };
               const M = graphOthers.length;
-              graphOthers.forEach((n, k) => {
+              // softc.one 이 그린 배치 좌표가 있으면 그대로 사용 (화면 크기에 맞게 맞춤)
+              const hasSoftcLayout = graphNodes.length > 1 && graphNodes.every(n => typeof n.x === 'number' && typeof n.y === 'number');
+              if (hasSoftcLayout) {
+                const xs = graphNodes.map(n => n.x as number), ys = graphNodes.map(n => n.y as number);
+                const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+                const pad = 70;
+                const k = Math.min((W - pad * 2) / Math.max(maxX - minX, 1), (H - pad * 2) / Math.max(maxY - minY, 1));
+                const ox = (W - (maxX - minX) * k) / 2, oy = (H - (maxY - minY) * k) / 2;
+                graphNodes.forEach(n => { pos[n.id] = { x: ox + ((n.x as number) - minX) * k, y: oy + ((n.y as number) - minY) * k }; });
+              } else graphOthers.forEach((n, k) => {
                 const ang = -Math.PI / 2 + (k / Math.max(M, 1)) * Math.PI * 2;
                 const rr = M <= 1 ? 175 : 140 + (k / Math.max(M - 1, 1)) * 95;
                 pos[n.id] = { x: cx + Math.cos(ang) * rr, y: cy + Math.sin(ang) * rr };
               });
+              // 상대 채널끼리의 연결 (softc.one 회색 선)
+              const graphIds = new Set(graphNodes.map(n => n.id));
+              const otherLinks = links.filter(l => l.kind === 'other' && graphIds.has(l.source) && graphIds.has(l.target));
+              const maxOtherW = Math.max(...otherLinks.map(l => l.weight), 1);
 
               const maxW = Math.max(...graphOthers.map(n => valOf(n)), 1);
               const maxVal = Math.max(...graphOthers.map(n => valOf(n)), 1);
@@ -3280,7 +3293,8 @@ const App: React.FC = () => {
               const isRelated = (id: string): boolean => {
                 if (focusId == null) return true;
                 if (focusId === center?.id) return true;
-                return id === focusId || id === center?.id;
+                if (id === focusId || id === center?.id) return true;
+                return otherLinks.some(l => (l.source === focusId && l.target === id) || (l.target === focusId && l.source === id));
               };
 
               const setZoom = (f: number) => setRelView(v => ({ ...v, scale: Math.min(3, Math.max(0.4, v.scale * f)) }));
@@ -3457,6 +3471,17 @@ const App: React.FC = () => {
                         </defs>
                         <rect x="0" y="0" width={W} height={H} fill="url(#relGrid)" />
                         <g transform={`translate(${relView.tx} ${relView.ty}) scale(${relView.scale})`}>
+                          {/* 상대 채널끼리 연결선 (회색) */}
+                          {otherLinks.map((l, i) => {
+                            const a = posOf(l.source), b = posOf(l.target);
+                            const lit = focusId == null || focusId === center?.id || l.source === focusId || l.target === focusId;
+                            return (
+                              <line key={`o${i}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y}
+                                stroke="rgb(148,163,184)" strokeOpacity={lit ? (focusId && focusId !== center?.id ? 0.7 : 0.35) : 0.06}
+                                strokeWidth={0.8 + (l.weight / maxOtherW) * 2.6} strokeLinecap="round"
+                                style={{ transition: 'stroke-opacity .18s' }} />
+                            );
+                          })}
                           {/* 중심 → 상대 연결선 (굵기 = 관계 강도) */}
                           {center && graphOthers.map((n, i) => {
                             const p = posOf(n.id); const hp = posOf(center.id);

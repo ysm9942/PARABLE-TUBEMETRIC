@@ -240,12 +240,18 @@ export interface OverlapNode {
   otherPct?: number | null;  // 상대 채널 중 (%)
   lift?: number | null;      // Lift (x)
   strength?: number | null;  // 관계 강도
+  // softc.one 그래프 원본 배치 (확장 v0.8.3+)
+  x?: number | null;
+  y?: number | null;
+  r?: number | null;
+  edgeWidth?: number | null; // 중심과의 선 굵기
 }
 
 export interface OverlapLink {
   source: string;
   target: string;
   weight: number;       // 관계 강도 → 선 굵기
+  kind?: 'center' | 'other'; // 중심 채널 연결 / 상대 채널끼리 연결
 }
 
 export interface OverlapGraphResult {
