@@ -231,3 +231,45 @@ export const fetchOverlapViaExtension = (
   platform: string, creatorId: string, period: 'week' | 'month', periodStart: string,
   onProgress?: (p: SoftcExtProgress) => void,
 ) => callExtension<any>('crawlOverlap', { platform, creatorId, period, periodStart }, onProgress, 5 * 60 * 1000);
+
+// ── 브라우저 감지 · 확장 관리 페이지 열기 ─────────────────────────────────────
+export type BrowserKind = 'chrome' | 'edge' | 'whale' | 'brave' | 'opera' | 'other';
+export const BROWSER_INFO: Record<BrowserKind, { name: string; url: string; devMode: string; loadBtn: string }> = {
+  chrome: { name: 'Chrome',  url: 'chrome://extensions', devMode: '오른쪽 위 "개발자 모드"', loadBtn: '압축해제된 확장 프로그램을 로드합니다' },
+  edge:   { name: 'Edge',    url: 'edge://extensions',   devMode: '왼쪽 아래 "개발자 모드"', loadBtn: '압축 풀린 파일 로드' },
+  whale:  { name: '웨일',    url: 'whale://extensions',  devMode: '오른쪽 위 "개발자 모드"', loadBtn: '압축 해제된 확장 앱 로드' },
+  brave:  { name: 'Brave',   url: 'brave://extensions',  devMode: '오른쪽 위 "개발자 모드"', loadBtn: '압축해제된 확장 프로그램을 로드합니다' },
+  opera:  { name: 'Opera',   url: 'opera://extensions',  devMode: '오른쪽 위 "개발자 모드"', loadBtn: '압축해제된 확장 프로그램 로드' },
+  other:  { name: '크로미움 브라우저', url: 'chrome://extensions', devMode: '"개발자 모드"', loadBtn: '압축해제된 확장 프로그램 로드' },
+};
+export const detectBrowser = (): BrowserKind => {
+  const ua = navigator.userAgent;
+  if ((navigator as any).brave) return 'brave';
+  if (/Whale\//.test(ua)) return 'whale';
+  if (/Edg\//.test(ua)) return 'edge';
+  if (/OPR\//.test(ua)) return 'opera';
+  if (/Chrome\//.test(ua)) return 'chrome';
+  return 'other';
+};
+
+/**
+ * 확장 관리 페이지 열기.
+ *  1) 확장(v0.8.0+)이 설치돼 있으면 확장이 새 탭으로 바로 연다.
+ *  2) 아니면 웹페이지는 chrome:// 류 주소를 열 수 없으므로 주소를 클립보드에 복사한다.
+ * 반환: 'opened' | 'copied' | 'failed'
+ */
+export const openExtensionsPage = async (kind: BrowserKind, extVersion: string | null): Promise<'opened' | 'copied' | 'failed'> => {
+  if (extVersionAtLeast(extVersion, '0.8.0')) {
+    try { await callExtension('openExtensionsPage', {}, undefined, 4000); return 'opened'; } catch { /* 복사로 */ }
+  }
+  const url = BROWSER_INFO[kind].url;
+  try { await navigator.clipboard.writeText(url); return 'copied'; }
+  catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = url; document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand('copy'); ta.remove();
+      return ok ? 'copied' : 'failed';
+    } catch { return 'failed'; }
+  }
+};

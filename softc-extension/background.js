@@ -453,6 +453,10 @@ chrome.runtime.onConnect.addListener((port) => {
       } else if (msg.action === 'guardReset') {
         await Guard.reset((msg.payload || {}).platform);
         send({ type: 'result', data: await Guard.status() });
+      } else if (msg.action === 'openExtensionsPage') {
+        // 웹페이지는 chrome:// 주소를 직접 열 수 없지만 확장은 열 수 있다 (엣지·웨일은 자동으로 자기 주소로 전환)
+        await chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+        send({ type: 'result', data: { ok: true } });
       } else if (msg.action === 'crawlOverlap') {
         send({ type: 'result', data: await crawlOverlap(msg.payload || {}, progress) });
       } else if (msg.action === 'crawlStreams') {

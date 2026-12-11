@@ -71,7 +71,7 @@ import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult,
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
 import { loadIgGraphConfig, saveIgGraphConfig, fetchReelsViaGraph, IgGraphConfig } from './services/instagramGraphService';
-import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, extVersionAtLeast, fetchOverlapViaExtension, getGuardStatus, resetGuard, GuardStatus, GuardPlatform, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
+import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, extVersionAtLeast, fetchOverlapViaExtension, detectBrowser, BROWSER_INFO, openExtensionsPage, BrowserKind, getGuardStatus, resetGuard, GuardStatus, GuardPlatform, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
 import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators, subscribeCreatorStats, CreatorStat, normalizeCreator } from './services/firebaseService';
 
@@ -112,6 +112,27 @@ const App: React.FC = () => {
   const [igGraphDraft, setIgGraphDraft] = useState<IgGraphConfig>(() => loadIgGraphConfig() || { token: '', igUserId: '' });
   const [tkProgressMsg, setTkProgressMsg] = useState<string>('');
   const socialExtReady = extSupportsSocial(softcExtVersion);
+  // 확장프로그램 설치 탭: 브라우저 자동 감지 + 확장 관리 페이지 링크
+  const browserKind = React.useMemo<BrowserKind>(() => detectBrowser(), []);
+  const [extLinkToast, setExtLinkToast] = useState('');
+  const handleOpenExtPage = async (kind: BrowserKind) => {
+    const r = await openExtensionsPage(kind, softcExtVersion);
+    const url = BROWSER_INFO[kind].url;
+    setExtLinkToast(
+      r === 'opened' ? `${BROWSER_INFO[kind].name} 확장 관리 페이지를 새 탭으로 열었습니다.`
+      : r === 'copied' ? `"${url}" 주소를 복사했습니다. 새 탭(Ctrl+T)을 열고 주소창에 붙여넣기(Ctrl+V) 후 Enter 를 누르세요. (보안상 웹페이지에서 바로 열 수 없는 주소입니다)`
+      : `주소창에 ${url} 를 직접 입력하세요.`,
+    );
+    setTimeout(() => setExtLinkToast(''), 9000);
+  };
+  const ExtPageLink = ({ kind, label }: { kind: BrowserKind; label?: string }) => (
+    <button
+      type="button"
+      onClick={() => handleOpenExtPage(kind)}
+      className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-violet-50 hover:bg-violet-100 text-violet-700 border border-violet-200 rounded font-mono text-[12px] align-baseline"
+      title="눌러서 열기 (안 열리면 주소가 복사됩니다)"
+    >{label || BROWSER_INFO[kind].url}<ExternalLink size={11} /></button>
+  );
   // 차단 방지 상태 (확장 v0.5.0+): 쿨다운·하루 한도
   const [extGuard, setExtGuard] = useState<GuardStatus | null>(null);
   const [liveNotice, setLiveNotice] = useState('');
@@ -2931,7 +2952,7 @@ const App: React.FC = () => {
                   <span className="text-xs text-violet-700">라이브 지표 수집에는 TubeMetric 크롬 확장이 필요합니다. 설치 후 이 페이지를 새로고침하세요.</span>
                   <div className="flex items-center gap-2 shrink-0">
                     <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
-                    <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
+                    <button onClick={() => setActiveTab('install')} className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</button>
                   </div>
                 </div>
               )}
@@ -3641,7 +3662,7 @@ const App: React.FC = () => {
                   <span className="text-xs text-violet-700">{softcExtVersion ? `설치된 확장(v${softcExtVersion})은 Instagram을 지원하지 않습니다. 새 버전으로 업데이트하세요.` : '테스트: 크롬 확장을 설치하면 에이전트 없이 내 크롬에서 바로 수집합니다.'} 설치 후 새로고침하세요.</span>
                   <div className="flex items-center gap-2 shrink-0">
                     <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
-                    <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
+                    <button onClick={() => setActiveTab('install')} className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</button>
                   </div>
                 </div>
               )}
@@ -3875,7 +3896,7 @@ const App: React.FC = () => {
                   <span className="text-xs text-violet-700">{softcExtVersion ? `설치된 확장(v${softcExtVersion})은 TikTok을 지원하지 않습니다. 새 버전으로 업데이트하세요.` : '테스트: 크롬 확장을 설치하면 에이전트 없이 내 크롬에서 바로 수집합니다.'} 설치 후 새로고침하세요.</span>
                   <div className="flex items-center gap-2 shrink-0">
                     <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
-                    <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
+                    <button onClick={() => setActiveTab('install')} className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</button>
                   </div>
                 </div>
               )}
@@ -4271,6 +4292,10 @@ const App: React.FC = () => {
                 )}
               </div>
 
+              {extLinkToast && (
+                <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-xl px-4 py-3 bg-[#1a1a2e] text-white text-[13px] rounded-xl shadow-2xl">{extLinkToast}</div>
+              )}
+
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
                 {/* 왼쪽: 설치 단계 */}
                 <div className="xl:col-span-2 bg-white border border-[#e0e1ef] rounded-2xl p-6 space-y-6">
@@ -4278,16 +4303,15 @@ const App: React.FC = () => {
                     <p className="text-base font-semibold text-[#0f0f23] flex items-center gap-2"><Package2 size={18} className="text-violet-600" /> 처음 설치하기 (약 2분)</p>
                     <div className="flex gap-2">
                       <a href={SOFTC_EXTENSION_ZIP_URL} className="flex items-center gap-1.5 px-4 py-2 bg-violet-600 hover:bg-violet-700 text-white text-sm font-semibold rounded-lg"><Download size={14} /> 확장 다운로드 (zip)</a>
-                      <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 px-3 py-2 bg-[#f0f0f8] hover:bg-[#e8e8f4] text-[#5a5a7a] text-sm rounded-lg"><ExternalLink size={14} /> 소스 보기</a>
                     </div>
                   </div>
 
                   {[
                     { n: 1, title: 'zip 파일 다운로드', body: <>위 <b>확장 다운로드 (zip)</b> 버튼을 누릅니다. <code className="bg-[#f4f4f8] px-1 rounded">PARABLE-TUBEMETRIC-test-softc.zip</code> 같은 이름의 파일이 다운로드 폴더에 저장됩니다.</> },
                     { n: 2, title: '압축 풀기', body: <>zip 파일을 <b>오른쪽 클릭 → 압축 풀기(모두 압축 풀기)</b>를 누릅니다. 풀린 폴더 안에 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더가 있습니다. <b>이 폴더를 지우거나 옮기면 확장이 동작하지 않으니</b> 문서 폴더처럼 오래 둘 곳에 두세요. (예: <code className="bg-[#f4f4f8] px-1 rounded">문서\TubeMetric\softc-extension</code>)</> },
-                    { n: 3, title: '확장 관리 페이지 열기', body: <>크롬 주소창에 <code className="bg-[#f4f4f8] px-1 rounded">chrome://extensions</code> 를 입력하고 Enter. (메뉴 ⋮ → 확장 프로그램 → 확장 프로그램 관리 로도 열 수 있습니다)</> },
-                    { n: 4, title: '개발자 모드 켜기', body: <>페이지 <b>오른쪽 위의 "개발자 모드"</b> 스위치를 켭니다. 위쪽에 버튼 세 개가 새로 나타납니다.</> },
-                    { n: 5, title: '"압축해제된 확장 프로그램을 로드합니다" 클릭', body: <>폴더 선택 창이 뜨면 2단계의 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더를 선택합니다. (그 안의 파일이 아니라 <b>폴더 자체</b>를 선택해야 합니다. 폴더 안에 <code className="bg-[#f4f4f8] px-1 rounded">manifest.json</code> 이 보이면 맞는 폴더입니다)</> },
+                    { n: 3, title: `확장 관리 페이지 열기 (${BROWSER_INFO[browserKind].name} 감지됨)`, body: <><ExtPageLink kind={browserKind} /> 를 누르세요. 브라우저 보안 정책상 웹페이지에서 바로 열리지 않으면 주소가 복사되니, 새 탭(Ctrl+T) 주소창에 붙여넣고(Ctrl+V) Enter 를 누르면 됩니다. (메뉴 ⋮ → 확장 프로그램 → 확장 프로그램 관리 로도 열 수 있습니다)</> },
+                    { n: 4, title: '개발자 모드 켜기', body: <>페이지 <b>{BROWSER_INFO[browserKind].devMode}</b> 스위치를 켭니다. 위쪽에 버튼이 새로 나타납니다.</> },
+                    { n: 5, title: `"${BROWSER_INFO[browserKind].loadBtn}" 클릭`, body: <>폴더 선택 창이 뜨면 2단계의 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더를 선택합니다. (그 안의 파일이 아니라 <b>폴더 자체</b>를 선택해야 합니다. 폴더 안에 <code className="bg-[#f4f4f8] px-1 rounded">manifest.json</code> 이 보이면 맞는 폴더입니다)</> },
                     { n: 6, title: '고정하고 확인하기', body: <>목록에 <b>"TubeMetric 수집기 (테스트)"</b> 카드가 생기면 성공입니다. 툴바의 퍼즐 아이콘 🧩 에서 핀으로 고정해 두면 편합니다.</> },
                     { n: 7, title: '이 페이지 새로고침', body: <>TubeMetric 페이지를 새로고침(F5)하면 오른쪽 위 상태가 <b className="text-emerald-600">연결됨</b>으로 바뀝니다. 오른쪽 "연결 상태" 카드에서도 확인할 수 있습니다.</> },
                   ].map(step => (
@@ -4304,18 +4328,22 @@ const App: React.FC = () => {
                     <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><RefreshCw size={15} className="text-violet-600" /> 업데이트하기</p>
                     <ol className="list-decimal ml-5 space-y-1.5 text-[13px] text-[#5a5a7a]">
                       <li>새 zip 을 받아 압축을 풀고, 기존 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더에 <b>덮어쓰기</b> 합니다.</li>
-                      <li><code className="bg-[#f4f4f8] px-1 rounded">chrome://extensions</code> 에서 TubeMetric 카드의 <b>새로고침(↻) 버튼</b>을 누릅니다.</li>
+                      <li><ExtPageLink kind={browserKind} /> 에서 TubeMetric 카드의 <b>새로고침(↻) 버튼</b>을 누릅니다.</li>
                       <li>TubeMetric 페이지를 새로고침합니다. 연결 상태의 버전 숫자가 올라갔는지 확인하세요.</li>
                     </ol>
                     <p className="text-[12px] text-[#8888a8]">다른 폴더에 풀었다면 기존 카드를 <b>삭제</b>한 뒤 새 폴더로 5단계를 다시 하면 됩니다. 수집 기록(쿨다운·캐시)은 확장을 삭제하면 초기화됩니다.</p>
                   </div>
 
                   <div className="border-t border-[#ececf6] pt-5 space-y-3">
-                    <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><Globe size={15} className="text-violet-600" /> 다른 브라우저 (엣지 · 웨일 · 브레이브)</p>
-                    <div className="grid sm:grid-cols-3 gap-3 text-[12px] text-[#5a5a7a]">
-                      <div className="bg-[#f7f7fc] border border-[#ececf6] rounded-xl p-3 space-y-1"><p className="font-semibold text-[#1a1a2e]">Microsoft Edge</p><p>주소창 <code>edge://extensions</code> → 왼쪽 아래 <b>개발자 모드</b> 켜기 → <b>압축 풀린 파일 로드</b> → 폴더 선택</p></div>
-                      <div className="bg-[#f7f7fc] border border-[#ececf6] rounded-xl p-3 space-y-1"><p className="font-semibold text-[#1a1a2e]">네이버 웨일</p><p>주소창 <code>whale://extensions</code> → 오른쪽 위 <b>개발자 모드</b> 켜기 → <b>압축 해제된 확장 앱 로드</b> → 폴더 선택</p></div>
-                      <div className="bg-[#f7f7fc] border border-[#ececf6] rounded-xl p-3 space-y-1"><p className="font-semibold text-[#1a1a2e]">Brave</p><p>주소창 <code>brave://extensions</code> → 크롬과 같은 순서. 실드(사자 아이콘)가 수집을 막으면 해당 사이트에서 실드를 끄세요.</p></div>
+                    <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><Globe size={15} className="text-violet-600" /> 브라우저별 확장 관리 페이지 (누르면 열기 · 안 열리면 주소 복사)</p>
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px] text-[#5a5a7a]">
+                      {(['chrome', 'edge', 'whale', 'brave'] as BrowserKind[]).map(k => (
+                        <div key={k} className={`rounded-xl p-3 space-y-1.5 border ${k === browserKind ? 'bg-violet-50 border-violet-300' : 'bg-[#f7f7fc] border-[#ececf6]'}`}>
+                          <p className="font-semibold text-[#1a1a2e]">{BROWSER_INFO[k].name}{k === browserKind && <span className="ml-1.5 text-[10px] text-violet-600 font-bold">지금 사용 중</span>}</p>
+                          <p><ExtPageLink kind={k} /></p>
+                          <p>{BROWSER_INFO[k].devMode} 켜기 → <b>{BROWSER_INFO[k].loadBtn}</b> → 폴더 선택{k === 'brave' ? '. 실드(사자 아이콘)가 수집을 막으면 해당 사이트에서 실드를 끄세요.' : ''}</p>
+                        </div>
+                      ))}
                     </div>
                     <p className="text-[12px] text-[#8888a8]">크롬 102 이상(2022년 이후 버전)이면 버전과 상관없이 동작합니다. 크롬이 업데이트돼도 다시 설치할 필요가 없습니다.</p>
                   </div>
@@ -4358,7 +4386,7 @@ const App: React.FC = () => {
                   <div className="bg-white border border-[#e0e1ef] rounded-xl p-5 space-y-3">
                     <p className="text-sm font-semibold text-[#0f0f23] flex items-center gap-2"><HelpCircle size={15} className="text-violet-600" /> 문제 해결</p>
                     {[
-                      ['설치했는데 "미연결"로 나와요', 'TubeMetric 페이지를 새로고침(F5)하세요. 그래도 안 되면 chrome://extensions 에서 카드가 켜져 있는지(파란 스위치) 확인하고, 카드의 ↻ 를 누른 뒤 다시 새로고침합니다.'],
+                      ['설치했는데 "미연결"로 나와요', 'TubeMetric 페이지를 새로고침(F5)하세요. 그래도 안 되면 확장 관리 페이지에서 카드가 켜져 있는지(파란 스위치) 확인하고, 카드의 ↻ 를 누른 뒤 다시 새로고침합니다.'],
                       ['"매니페스트 파일이 없거나 읽을 수 없습니다"', '폴더를 잘못 골랐습니다. manifest.json 이 바로 들어 있는 softc-extension 폴더를 선택하세요. (zip 파일 자체나 상위 폴더 X)'],
                       ['"개발자 모드 확장 프로그램 사용 중지" 팝업', '크롬이 시작할 때 보여주는 안내입니다. "취소"나 X 를 누르면 계속 사용할 수 있습니다. 끄기를 누르면 chrome://extensions 에서 다시 켜세요.'],
                       ['회사 PC라 개발자 모드가 회색이에요', '관리자 정책으로 막힌 상태입니다. IT 담당자에게 개발자 모드 허용을 요청하거나 개인 PC에서 사용하세요.'],
