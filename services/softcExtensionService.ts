@@ -142,8 +142,8 @@ export const fetchSoftcStreamsViaExtension = (
   });
 
 /** 설치 안내 링크 (테스트 브랜치) */
-export const SOFTC_EXTENSION_GUIDE_URL = 'https://github.com/ysm9942/PARABLE-TUBEMETRIC/tree/test/softc/softc-extension';
-export const SOFTC_EXTENSION_ZIP_URL = 'https://github.com/ysm9942/PARABLE-TUBEMETRIC/archive/refs/heads/test/softc.zip';
+export const SOFTC_EXTENSION_GUIDE_URL = 'https://github.com/ysm9942/PARABLE-TUBEMETRIC/tree/main/softc-extension';
+export const SOFTC_EXTENSION_ZIP_URL = 'https://github.com/ysm9942/PARABLE-TUBEMETRIC/archive/refs/heads/main.zip';
 
 // ── 공통 호출 ────────────────────────────────────────────────────────────────
 const callExtension = <T,>(

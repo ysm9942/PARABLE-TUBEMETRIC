@@ -4332,7 +4332,7 @@ const App: React.FC = () => {
                   </div>
 
                   {[
-                    { n: 1, title: 'zip 파일 다운로드', body: <>위 <b>확장 다운로드 (zip)</b> 버튼을 누릅니다. <code className="bg-[#f4f4f8] px-1 rounded">PARABLE-TUBEMETRIC-test-softc.zip</code> 같은 이름의 파일이 다운로드 폴더에 저장됩니다.</> },
+                    { n: 1, title: 'zip 파일 다운로드', body: <>위 <b>확장 다운로드 (zip)</b> 버튼을 누릅니다. <code className="bg-[#f4f4f8] px-1 rounded">PARABLE-TUBEMETRIC-main.zip</code> 같은 이름의 파일이 다운로드 폴더에 저장됩니다.</> },
                     { n: 2, title: '압축 풀기', body: <>zip 파일을 <b>오른쪽 클릭 → 압축 풀기(모두 압축 풀기)</b>를 누릅니다. 풀린 폴더 안에 <code className="bg-[#f4f4f8] px-1 rounded">softc-extension</code> 폴더가 있습니다. <b>이 폴더를 지우거나 옮기면 확장이 동작하지 않으니</b> 문서 폴더처럼 오래 둘 곳에 두세요. (예: <code className="bg-[#f4f4f8] px-1 rounded">문서\TubeMetric\softc-extension</code>)</> },
                     { n: 3, title: `확장 관리 페이지 열기 (${BROWSER_INFO[browserKind].name} 감지됨)`, body: <><ExtPageLink kind={browserKind} /> 를 누르세요. 브라우저 보안 정책상 웹페이지에서 바로 열리지 않으면 주소가 복사되니, 새 탭(Ctrl+T) 주소창에 붙여넣고(Ctrl+V) Enter 를 누르면 됩니다. (메뉴 ⋮ → 확장 프로그램 → 확장 프로그램 관리 로도 열 수 있습니다)</> },
                     { n: 4, title: '개발자 모드 켜기', body: <>페이지 <b>{BROWSER_INFO[browserKind].devMode}</b> 스위치를 켭니다. 위쪽에 버튼이 새로 나타납니다.</> },

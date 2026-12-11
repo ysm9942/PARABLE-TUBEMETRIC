@@ -4,7 +4,7 @@
 실제 크롬이라 자동화 흔적이 없어서 Vercel 보안 검문소(“브라우저를 확인하고 있습니다”)를 평소 브라우징처럼 통과합니다.
 
 ## 설치 (1분)
-1. [브랜치 zip 다운로드](https://github.com/ysm9942/PARABLE-TUBEMETRIC/archive/refs/heads/test/softc.zip) 후 압축을 풉니다.
+1. [브랜치 zip 다운로드](https://github.com/ysm9942/PARABLE-TUBEMETRIC/archive/refs/heads/main.zip) 후 압축을 풉니다.
 2. 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기.
 3. **압축해제된 확장 프로그램을 로드합니다** 클릭 → 압축 푼 폴더 안의 `softc-extension` 폴더 선택.
 4. 테스트 대시보드 페이지를 **새로고침**하면 라이브 지표분석 탭에 “SoftC 크롬 확장 연결됨”이 표시됩니다.
