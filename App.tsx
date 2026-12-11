@@ -69,7 +69,7 @@ import { getChannelInfo, fetchChannelStats, fetchVideosByIds, AnalysisPeriod, an
 import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator, CreatorAffiliation } from './types';
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
-import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
+import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, getGuardStatus, resetGuard, GuardStatus, GuardPlatform, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
 import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators, subscribeCreatorStats, CreatorStat, normalizeCreator } from './services/firebaseService';
 
@@ -107,6 +107,39 @@ const App: React.FC = () => {
   const [igProgressMsg, setIgProgressMsg] = useState<string>('');
   const [tkProgressMsg, setTkProgressMsg] = useState<string>('');
   const socialExtReady = extSupportsSocial(softcExtVersion);
+  // 차단 방지 상태 (확장 v0.5.0+): 쿨다운·하루 한도
+  const [extGuard, setExtGuard] = useState<GuardStatus | null>(null);
+  const [liveNotice, setLiveNotice] = useState('');
+  const [igNotice, setIgNotice] = useState('');
+  const [tkNotice, setTkNotice] = useState('');
+  const refreshGuard = () => { getGuardStatus().then(setExtGuard).catch(() => setExtGuard(null)); };
+  useEffect(() => {
+    if (!softcExtVersion) return;
+    refreshGuard();
+    const iv = setInterval(refreshGuard, 60000);
+    return () => clearInterval(iv);
+  }, [softcExtVersion]);
+  const renderGuardBanner = (platform: GuardPlatform) => {
+    const g = extGuard?.platforms?.[platform];
+    if (!g) return null;
+    const cooling = g.cooldownUntil > Date.now();
+    const until = cooling ? new Date(g.cooldownUntil).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
+    return cooling ? (
+      <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-red-50 border border-red-200 rounded-xl">
+        <span className="text-xs text-red-700">
+          차단 징후 감지로 <strong>{until}</strong>까지 {g.label} 수집을 멈췄습니다 (IP 차단 방지 쿨다운). 사유: {g.lastReason || '-'}
+        </span>
+        <button
+          onClick={() => { if (confirm('쿨다운을 해제할까요? 차단 징후가 남아 있으면 IP가 차단될 수 있습니다.')) resetGuard(platform).then(setExtGuard).catch(() => {}); }}
+          className="shrink-0 px-2.5 py-1 bg-white border border-red-200 text-red-600 text-[11px] rounded-lg"
+        >쿨다운 해제</button>
+      </div>
+    ) : (
+      <p className="text-[11px] text-[#a0a0b8] px-1">
+        차단 방지: 오늘 {g.dayCount}/{g.perDay}개 수집 · 1회 최대 {g.perJob}개 · 요청 간 랜덤 지연 · 같은 대상은 몇 시간 동안 캐시 사용{g.strikes > 0 ? ` · 최근 경고 ${g.strikes}회 (속도 자동 감속 중)` : ''}
+      </p>
+    );
+  };
   const [showSoftcInstallModal, setShowSoftcInstallModal] = useState<boolean>(false);
   const [waitingForSoftcAgent, setWaitingForSoftcAgent] = useState<boolean>(false);
   const [showSoftcGuide, setShowSoftcGuide] = useState<boolean>(false);
@@ -733,16 +766,20 @@ const App: React.FC = () => {
       setIgJobStatus('submitting');
       setIgProgressMsg('');
       try {
-        const results = await fetchInstagramViaExtension(igList, igAmount, p => { if (p.message) setIgProgressMsg(p.message); });
+        setIgNotice('');
+        const { results, notice } = await fetchInstagramViaExtension(igList, igAmount, p => { if (p.message) setIgProgressMsg(p.message); });
+        setIgNotice(notice);
         setIgResults(results);
         const failed = results.filter(r => r.error);
         if (failed.length) addSystemLog('error', 'error', `Instagram 수집 실패: ${failed.map(r => `${r.username}: ${r.error}`).join('; ')}`, { location: 'Instagram 릴스 분석(확장)' });
-        if (failed.length === results.length && results.length) { setIgProgressMsg(failed[0].error || ''); setIgJobStatus('error'); }
+        if (failed.length === results.length && results.length) { setIgProgressMsg(notice || failed[0].error || ''); setIgJobStatus('error'); }
         else setIgJobStatus('done');
       } catch (e: any) {
         addSystemLog('error', 'error', `Instagram 수집 오류(확장): ${e?.message ?? String(e)}`, { location: 'Instagram 릴스 분석(확장)', os: navigator.platform });
         setIgProgressMsg(e?.message ?? String(e));
         setIgJobStatus('error');
+      } finally {
+        refreshGuard();
       }
       return;
     }
@@ -807,16 +844,20 @@ const App: React.FC = () => {
       setTkJobStatus('submitting');
       setTkProgressMsg('');
       try {
-        const results = await fetchTikTokViaExtension(tkList, tkAmount, p => { if (p.message) setTkProgressMsg(p.message); });
+        setTkNotice('');
+        const { results, notice } = await fetchTikTokViaExtension(tkList, tkAmount, p => { if (p.message) setTkProgressMsg(p.message); });
+        setTkNotice(notice);
         setTkResults(results);
         const failed = results.filter(r => r.status === 'error');
         if (failed.length) addSystemLog('error', 'error', `TikTok 수집 실패: ${failed.map(r => `${r.username}: ${r.error}`).join('; ')}`, { location: 'TikTok 분석(확장)' });
-        if (failed.length === results.length && results.length) { setTkProgressMsg(failed[0].error || ''); setTkJobStatus('error'); }
+        if (failed.length === results.length && results.length) { setTkProgressMsg(notice || failed[0].error || ''); setTkJobStatus('error'); }
         else setTkJobStatus('done');
       } catch (e: any) {
         addSystemLog('error', 'error', `TikTok 수집 오류(확장): ${e?.message ?? String(e)}`, { location: 'TikTok 분석(확장)', os: navigator.platform });
         setTkProgressMsg(e?.message ?? String(e));
         setTkJobStatus('error');
+      } finally {
+        refreshGuard();
       }
       return;
     }
@@ -850,6 +891,7 @@ const App: React.FC = () => {
     setLiveJobStatus('submitting');
     setLiveErrorMsg('');
     setLiveProgressMsg('');
+    setLiveNotice('');
     setLiveApiCaptures([]);
     try {
       const creators = liveList.map(id => {
@@ -872,6 +914,8 @@ const App: React.FC = () => {
       );
       const results: LiveCreatorResult[] = ext.results;
       setLiveApiCaptures(ext.apiCaptures);
+      setLiveNotice(ext.notice || '');
+      refreshGuard();
 
       setLiveResults(results);
       const errors = results.filter((r: any) => r.status === 'error');
@@ -2858,6 +2902,7 @@ const App: React.FC = () => {
                 </div>
               </div>
 
+              {renderGuardBanner('softc')}
               {/* 크롬 확장 상태 */}
               {softcExtVersion ? (
                 /* SoftC 크롬 확장 연결됨 (테스트) — 최우선 */
@@ -3011,7 +3056,7 @@ const App: React.FC = () => {
                       {liveJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
                         submitting: `softc.one에서 수집 중... (크롬 확장)${liveProgressMsg ? ` · ${liveProgressMsg}` : ''}`,
-                        done:       '완료! 아래에서 결과를 확인하세요.',
+                        done:       `완료! 아래에서 결과를 확인하세요.${liveNotice ? ` · ${liveNotice}` : ''}`,
                         error:      liveErrorMsg ? `오류: ${liveErrorMsg}` : '수집 오류',
                         idle:       '',
                       }[liveJobStatus]}</span>
@@ -3572,6 +3617,7 @@ const App: React.FC = () => {
               </div>
 
               {/* 크롬 확장(테스트) 상태 */}
+              {renderGuardBanner('instagram')}
               {socialExtReady ? (
                 <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
                   <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
@@ -3673,7 +3719,7 @@ const App: React.FC = () => {
                       <span>{{
                         submitting: `수집 중... (크롬 확장)${igProgressMsg ? ` · ${igProgressMsg}` : ''}`,
                         pending:    '로컬 서버 처리 중... (10초마다 확인)',
-                        done:       '완료! 아래에서 결과를 확인하세요.',
+                        done:       `완료! 아래에서 결과를 확인하세요.${igNotice ? ` · ${igNotice}` : ''}`,
                         error:      `수집 실패${igProgressMsg ? ` — ${igProgressMsg}` : ''}`,
                         idle:       '',
                       }[igJobStatus]}</span>
@@ -3780,6 +3826,7 @@ const App: React.FC = () => {
               </div>
 
               {/* 크롬 확장(테스트) 상태 */}
+              {renderGuardBanner('tiktok')}
               {socialExtReady ? (
                 <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
                   <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
@@ -3880,7 +3927,7 @@ const App: React.FC = () => {
                       {tkJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
                         submitting: `크롬 확장으로 수집 중...${tkProgressMsg ? ` · ${tkProgressMsg}` : ''}`,
-                        done:       '완료! 아래에서 결과를 확인하세요.',
+                        done:       `완료! 아래에서 결과를 확인하세요.${tkNotice ? ` · ${tkNotice}` : ''}`,
                         error:      `수집 실패${tkProgressMsg ? ` — ${tkProgressMsg}` : ''}`,
                         idle:       '',
                       }[tkJobStatus]}</span>

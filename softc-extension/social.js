@@ -8,7 +8,7 @@
 //   Instagram 은 내부 API, TikTok 은 페이지 안에서 영상 목록 API 를 직접 호출한다.
 // - 로그인 화면·보안 퍼즐처럼 사람이 직접 해야 할 때, 또는 최후 수단(화면 파싱)일 때만 탭을 앞으로 띄운다.
 
-/* global sleep, rand, run, waitTabComplete */
+/* global sleep, rand, run, waitTabComplete, Guard */
 
 async function openWorkWindow(url) {
   // 별도 창 대신 현재 창의 백그라운드 탭 (화면에 아무것도 뜨지 않음)
@@ -28,6 +28,7 @@ async function surfaceWindow(w) {
 }
 
 async function navigate(w, url) {
+  await Guard.throttle(/tiktok\.com/.test(url) ? 'tiktok' : /instagram\.com/.test(url) ? 'instagram' : 'softc');
   await chrome.tabs.update(w.tabId, { url });
   await sleep(500);
   await waitTabComplete(w.tabId);
@@ -67,7 +68,12 @@ async function igFetchViaApi(username, amount) {
   try {
     out.step = 'profile';
     const pr = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, { headers: H, credentials: 'include' });
-    if (!pr.ok) { out.error = `profile ${pr.status}`; return out; }
+    if (!pr.ok) {
+      out.status = pr.status;
+      out.error = `profile ${pr.status}`;
+      try { out.message = ((await pr.json()) || {}).message || ''; } catch (_) {}
+      return out;
+    }
     const pj = await pr.json();
     const user = pj && pj.data && pj.data.user;
     if (!user || !user.id) { out.error = 'no user id'; return out; }
@@ -83,8 +89,14 @@ async function igFetchViaApi(username, amount) {
         headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' },
         body,
       });
-      if (!r.ok) { out.error = `clips ${r.status}`; break; }
+      if (!r.ok) {
+        out.status = r.status;
+        out.error = `clips ${r.status}`;
+        try { out.message = ((await r.json()) || {}).message || ''; } catch (_) {}
+        break;
+      }
       const j = await r.json();
+      if (j && j.status === 'fail') { out.status = 400; out.message = j.message || ''; out.error = `clips fail ${j.message || ''}`; break; }
       for (const it of j.items || []) {
         const m = it.media || it;
         if (!m || !m.code) continue;
@@ -103,7 +115,7 @@ async function igFetchViaApi(username, amount) {
       const pi = j.paging_info || {};
       if (!pi.more_available || !pi.max_id) break;
       maxId = pi.max_id;
-      await new Promise((res) => setTimeout(res, 800 + Math.random() * 800));
+      await new Promise((res) => setTimeout(res, 2000 + Math.random() * 1500)); // 차단 방지: 페이지 간 2~3.5초
     }
     out.ok = out.reels.length > 0;
   } catch (e) {
@@ -194,7 +206,7 @@ async function igFetchViaDom(username, amount) {
       else if (dk) takenAt = `${dk[1]}-${dk[2].padStart(2, '0')}-${dk[3].padStart(2, '0')}T00:00:00Z`;
     } catch (_) {}
     reels.push({ media_pk: '', code: r.code, caption_text: caption, taken_at: takenAt, like_count: likes, comment_count: comments, view_count: r.view_count, thumbnail_url: r.thumbnail_url });
-    await sleepMs(700 + Math.random() * 700);
+    await sleepMs(1500 + Math.random() * 1500); // 차단 방지: 릴스 메타 조회 간 1.5~3초
   }
   return reels;
 }
@@ -215,7 +227,8 @@ async function crawlInstagramUser(w, username, amount, progress) {
       st = await run(w.tabId, igPageState).catch(() => null);
       if (st && !st.loginWall && !st.challenge) break;
     }
-    if (!st || st.loginWall || st.challenge) throw new Error('Instagram 로그인이 필요합니다. 크롬에서 instagram.com 에 로그인한 뒤 다시 시도하세요.');
+    if (st && st.challenge) throw new Guard.BlockedError('instagram', 'Instagram 보안 확인(challenge) 페이지');
+    if (!st || st.loginWall) throw new Guard.BlockedError('instagram', 'Instagram 로그인이 필요합니다. 크롬에서 instagram.com 에 로그인한 뒤 다시 시도하세요.', { strike: false });
     await navigate(w, `https://www.instagram.com/${encodeURIComponent(username)}/reels/`);
     await sleep(rand(2500, 4000));
   }
@@ -225,6 +238,13 @@ async function crawlInstagramUser(w, username, amount, progress) {
   progress({ stage: 'api', target: username, message: `@${username} 내부 API로 수집 중` });
   const api = await run(w.tabId, igFetchViaApi, [username, amount]).catch((e) => ({ ok: false, error: String(e) }));
   if (api && api.ok) return { reels: api.reels, method: 'api' };
+  // 차단 신호면 다른 방식으로 넘어가지 않고 즉시 중단 (요청을 더 보내면 밴 위험이 커짐)
+  const igMsg = String((api && api.message) || '');
+  if (api && (api.status === 429 || api.status === 401 || api.status === 403 ||
+      /checkpoint|challenge|wait a few minutes|feedback_required|login_required|spam/i.test(igMsg))) {
+    throw new Guard.BlockedError('instagram', `Instagram API ${api.status || ''} ${igMsg}`.trim());
+  }
+  if (api && api.status === 404) throw new Error('계정을 찾을 수 없습니다.');
 
   // 2순위: 페이지가 받은 응답
   progress({ stage: 'captures', target: username, message: `@${username} API 실패(${(api && api.error) || '?'}), 페이지 응답에서 추출 중` });
@@ -247,30 +267,31 @@ async function crawlInstagramUser(w, username, amount, progress) {
 
 async function crawlInstagram(payload, progress) {
   const usernames = (payload.usernames || []).map((u) => String(u).replace(/^@/, '').trim()).filter(Boolean);
-  const amount = Math.max(1, Math.min(100, payload.amount || 10));
+  const amount = Math.max(1, Math.min(50, payload.amount || 10));
   if (!usernames.length) throw new Error('계정이 없습니다.');
-  const w = await openWorkWindow('https://www.instagram.com/');
-  await waitTabComplete(w.tabId);
-  const results = [];
+  let w = null;
+  const fail = (u, msg) => ({ username: u, reelCount: 0, avgViews: 0, avgLikes: 0, avgComments: 0, scrapedAt: new Date().toISOString(), reels: [], error: msg });
   try {
-    for (let i = 0; i < usernames.length; i++) {
-      const u = usernames[i];
-      if (i > 0) await sleep(rand(3000, 6000));
-      progress({ stage: 'target', index: i, total: usernames.length, target: u, message: `[${i + 1}/${usernames.length}] @${u}` });
-      try {
+    return await Guard.runTargets({
+      platform: 'instagram',
+      jobName: 'Instagram',
+      targets: usernames,
+      force: !!payload.force,
+      progress,
+      keyOf: (u) => `${u.toLowerCase()}:${amount}`,
+      failResult: fail,
+      worker: async (u) => {
+        if (!w) { w = await openWorkWindow('about:blank'); }
         const { reels, method } = await crawlInstagramUser(w, u, amount, progress);
         const list = reels.map((r) => ({ username: u, url: `https://www.instagram.com/reel/${r.code}/`, ...r }));
         const n = list.length;
-        const avg = (k) => (n ? Math.round(list.reduce((s, r) => s + (r[k] || 0), 0) / n) : 0);
-        results.push({ username: u, reelCount: n, avgViews: avg('view_count'), avgLikes: avg('like_count'), avgComments: avg('comment_count'), scrapedAt: new Date().toISOString(), reels: list, method });
-      } catch (e) {
-        results.push({ username: u, reelCount: 0, avgViews: 0, avgLikes: 0, avgComments: 0, scrapedAt: new Date().toISOString(), reels: [], error: String(e && e.message || e) });
-      }
-    }
+        const avg = (k) => (n ? Math.round(list.reduce((s2, r) => s2 + (r[k] || 0), 0) / n) : 0);
+        return { username: u, reelCount: n, avgViews: avg('view_count'), avgLikes: avg('like_count'), avgComments: avg('comment_count'), scrapedAt: new Date().toISOString(), reels: list, method };
+      },
+    });
   } finally {
-    if (!payload.keepWindow) await closeWork(w);
+    if (w && !payload.keepWindow) await closeWork(w);
   }
-  return { results };
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -361,10 +382,17 @@ async function tkFetchViaPage(username, amount) {
     for (let page = 0; page < 10 && out.items.length < amount + 5; page++) {
       base.searchParams.set('cursor', cursor);
       const r = await fetch(base.toString(), { credentials: 'include' });
+      if (r.status === 429 || r.status === 403) { out.blocked = `HTTP ${r.status}`; break; }
       const text = await r.text();
       if (!text) { out.error = '빈 응답'; break; }
       let j;
       try { j = JSON.parse(text); } catch (_) { out.error = 'JSON 아님'; break; }
+      if (j && j.statusCode && j.statusCode !== 0 && !(j.itemList && j.itemList.length)) {
+        // 10201(로그인 필요)·10000(보안 확인) 등 비정상 상태 코드
+        if ([10000, 10101, 10201, 10222].includes(Number(j.statusCode))) out.blocked = `statusCode ${j.statusCode}`;
+        else out.error = `statusCode ${j.statusCode}`;
+        break;
+      }
       for (const it of j.itemList || []) {
         if (!it || !it.id || seen.has(it.id)) continue;
         seen.add(it.id);
@@ -387,7 +415,7 @@ async function tkFetchViaPage(username, amount) {
       }
       if (!j.hasMore || !j.cursor || String(j.cursor) === cursor) break;
       cursor = String(j.cursor);
-      await sleepMs(800 + Math.random() * 700);
+      await sleepMs(1800 + Math.random() * 1500); // 차단 방지: 페이지 간 1.8~3.3초
     }
     out.ok = out.items.length > 0;
   } catch (e) {
@@ -440,12 +468,13 @@ async function crawlTikTokUser(w, username, amount, progress) {
       st = await run(w.tabId, tkPageState).catch(() => null);
       if (st && !st.captcha) break;
     }
-    if (!st || st.captcha) throw new Error('TikTok 보안 확인을 통과하지 못했습니다.');
+    if (!st || st.captcha) throw new Guard.BlockedError('tiktok', 'TikTok 보안 퍼즐 미해결');
   }
 
   // 1순위: 페이지 안에서 영상 목록 API 직접 호출 (백그라운드에서 동작)
   progress({ stage: 'api', target: username, message: `@${username} 영상 목록 가져오는 중` });
   const api = await run(w.tabId, tkFetchViaPage, [username, amount]).catch((e) => ({ ok: false, error: String(e) }));
+  if (api && api.blocked && !(api.items && api.items.length)) throw new Guard.BlockedError('tiktok', `TikTok ${api.blocked}`);
   if (api && api.ok) {
     const list = api.items.filter((v) => !v.pinned).slice(0, amount).map(({ pinned, ...v }) => v);
     if (list.length) return { videos: list, method: 'page-api' };
@@ -477,27 +506,31 @@ async function crawlTikTok(payload, progress) {
   const usernames = (payload.usernames || []).map((u) => String(u).replace(/^@/, '').trim()).filter(Boolean);
   const amount = Math.max(1, Math.min(100, payload.amount || 20));
   if (!usernames.length) throw new Error('계정이 없습니다.');
-  const w = await openWorkWindow('https://www.tiktok.com/');
-  await waitTabComplete(w.tabId);
-  await sleep(rand(2000, 3000)); // 메인에서 쿠키(msToken 등) 확보
-  const results = [];
+  let w = null;
+  const fail = (u, msg) => ({ username: u, videoCount: 0, videos: [], avgViews: 0, status: 'error', error: msg, scrapedAt: new Date().toISOString() });
   try {
-    for (let i = 0; i < usernames.length; i++) {
-      const u = usernames[i];
-      if (i > 0) await sleep(rand(3000, 6000));
-      progress({ stage: 'target', index: i, total: usernames.length, target: u, message: `[${i + 1}/${usernames.length}] @${u}` });
-      try {
+    return await Guard.runTargets({
+      platform: 'tiktok',
+      jobName: 'TikTok',
+      targets: usernames,
+      force: !!payload.force,
+      progress,
+      keyOf: (u) => `${u.toLowerCase()}:${amount}`,
+      failResult: fail,
+      worker: async (u) => {
+        if (!w) {
+          w = await openWorkWindow('about:blank');
+          await navigate(w, 'https://www.tiktok.com/'); // 메인에서 쿠키(msToken 등) 확보
+          await sleep(rand(2000, 3000));
+        }
         const { videos, method } = await crawlTikTokUser(w, u, amount, progress);
-        const avgViews = videos.length ? Math.round(videos.reduce((s, v) => s + v.viewCount, 0) / videos.length) : 0;
-        results.push({ username: u, videoCount: videos.length, videos, avgViews, status: videos.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString(), method });
-      } catch (e) {
-        results.push({ username: u, videoCount: 0, videos: [], avgViews: 0, status: 'error', error: String(e && e.message || e), scrapedAt: new Date().toISOString() });
-      }
-    }
+        const avgViews = videos.length ? Math.round(videos.reduce((a, v) => a + v.viewCount, 0) / videos.length) : 0;
+        return { username: u, videoCount: videos.length, videos, avgViews, status: videos.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString(), method };
+      },
+    });
   } finally {
-    if (!payload.keepWindow) await closeWork(w);
+    if (w && !payload.keepWindow) await closeWork(w);
   }
-  return { results };
 }
 
 self.SOCIAL_HANDLERS = { crawlInstagram, crawlTikTok };

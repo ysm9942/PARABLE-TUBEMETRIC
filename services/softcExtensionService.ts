@@ -46,6 +46,7 @@ export interface SoftcExtCrawlResult {
   results: LiveCreatorResult[];
   rawRows: SoftcExtRow[];
   apiCaptures: SoftcApiCapture[];
+  notice?: string;   // 한도·캐시·차단 감지 안내
 }
 
 const newId = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -130,7 +131,7 @@ export const fetchSoftcStreamsViaExtension = (
       const raw: any[] = d.data?.results || [];
       const results = raw.map(r => aggregate(r.platform, r.creatorId, r.rows || [], r.status === 'error' ? 'error' : 'ok', r.error || r.note));
       const rawRows: SoftcExtRow[] = raw.flatMap(r => r.rows || []);
-      resolve({ results, rawRows, apiCaptures: d.data?.apiCaptures || [] });
+      resolve({ results, rawRows, apiCaptures: d.data?.apiCaptures || [], notice: d.data?.notice || '' });
     };
 
     window.addEventListener('message', onMsg);
@@ -183,9 +184,9 @@ export const fetchInstagramViaExtension = async (
   usernames: string[],
   amount: number,
   onProgress?: (p: SoftcExtProgress) => void,
-): Promise<InstagramUserResult[]> => {
-  const data = await callExtension<{ results: InstagramUserResult[] }>('crawlInstagram', { usernames, amount }, onProgress);
-  return data.results || [];
+): Promise<{ results: InstagramUserResult[]; notice: string }> => {
+  const data = await callExtension<{ results: InstagramUserResult[]; notice?: string }>('crawlInstagram', { usernames, amount }, onProgress);
+  return { results: data.results || [], notice: data.notice || '' };
 };
 
 /** TikTok 영상 수집 (결과 형식은 fetchTikTokVideosLocal 과 동일) */
@@ -193,7 +194,25 @@ export const fetchTikTokViaExtension = async (
   usernames: string[],
   amount: number,
   onProgress?: (p: SoftcExtProgress) => void,
-): Promise<TikTokUserResult[]> => {
-  const data = await callExtension<{ results: TikTokUserResult[] }>('crawlTikTok', { usernames, amount }, onProgress);
-  return data.results || [];
+): Promise<{ results: TikTokUserResult[]; notice: string }> => {
+  const data = await callExtension<{ results: TikTokUserResult[]; notice?: string }>('crawlTikTok', { usernames, amount }, onProgress);
+  return { results: data.results || [], notice: data.notice || '' };
 };
+
+// ── 차단 방지 상태 (쿨다운·하루 한도) ──────────────────────────────────────
+export type GuardPlatform = 'softc' | 'instagram' | 'tiktok';
+export interface GuardPlatformStatus {
+  label: string;
+  cooldownUntil: number;   // 0 이면 정상
+  lastReason: string;
+  strikes: number;
+  dayCount: number;
+  perDay: number;
+  perJob: number;
+}
+export interface GuardStatus {
+  busy: string | null;
+  platforms: Record<GuardPlatform, GuardPlatformStatus>;
+}
+export const getGuardStatus = () => callExtension<GuardStatus>('guardStatus', {}, undefined, 5000);
+export const resetGuard = (platform: GuardPlatform) => callExtension<GuardStatus>('guardReset', { platform }, undefined, 5000);

@@ -57,8 +57,13 @@ function pageProbe() {
   for (const b of document.querySelectorAll('button')) {
     if ((b.textContent || '').trim() === '닫기') { try { b.click(); popupClosed = true; } catch (_) {} break; }
   }
+  const head = (document.title + ' ' + body.slice(0, 1500));
+  const rateLimited = /Too Many Requests|\b429\b|rate limit|요청이 너무 많/i.test(head);
+  const forbidden = /403 Forbidden|Access Denied|접근이 거부/i.test(head);
   return {
     challenge,
+    rateLimited,
+    forbidden,
     rows: document.querySelectorAll(STREAM_SEL).length,
     readyState: document.readyState,
     popupClosed,
@@ -235,6 +240,8 @@ async function waitForRows(tabId, creatorId, expectedPath, progress) {
       lastProbe = null; // 검문소 통과 직후 새로고침 중일 수 있음
     }
     if (lastProbe && lastProbe.rows > 0) return { ok: true, probe: lastProbe };
+    if (lastProbe && lastProbe.rateLimited) throw new Guard.BlockedError('softc', '요청 과다(429) 응답');
+    if (lastProbe && lastProbe.forbidden) throw new Guard.BlockedError('softc', '접근 거부(403) 응답');
     if (lastProbe && lastProbe.challenge) {
       progress({ stage: 'challenge', creatorId, message: 'Vercel 보안 검문소 통과 대기 중...' });
       if (!surfaced && Date.now() - start > 15000) {
@@ -255,12 +262,16 @@ async function crawlCreator(tabId, c, payload, progress) {
   const { startDate, endDate, categories = [] } = payload;
   const url = streamsUrl(c.platform, c.creatorId, startDate, endDate);
   progress({ stage: 'open', creatorId: c.creatorId, message: `${c.platform.toUpperCase()}:${c.creatorId} 페이지 여는 중` });
+  await Guard.throttle('softc');
   await chrome.tabs.update(tabId, { url });
   await waitTabComplete(tabId);
 
   const expectedPath = new URL(url).pathname;
   const w = await waitForRows(tabId, c.creatorId, expectedPath, progress);
-  if (!w.ok) throw new Error(w.probe && w.probe.challenge ? '보안 검문소를 통과하지 못했습니다.' : '방송 목록이 로딩되지 않았습니다.');
+  if (!w.ok) {
+    if (w.probe && w.probe.challenge) throw new Guard.BlockedError('softc', '보안 검문소 통과 실패');
+    throw new Error('방송 목록이 로딩되지 않았습니다.');
+  }
   if (w.empty) return { rows: [], pages: 0, note: '해당 기간 방송 기록이 없거나 목록을 찾지 못했습니다.' };
 
   await sleep(rand(1500, 2500));
@@ -275,6 +286,7 @@ async function crawlCreator(tabId, c, payload, progress) {
     await sleep(rand(800, 1600));
 
     const next = String(page + 1);
+    await Guard.throttle('softc');
     let clicked = await run(tabId, clickPage, [next]);
     if (!clicked.ok && r.rowCount >= 100) {
       // 100행이면 다음 페이지가 반드시 있으므로 한 번 더 시도
@@ -292,32 +304,33 @@ async function crawlCreator(tabId, c, payload, progress) {
 async function crawlStreams(payload, progress) {
   const creators = payload.creators || [];
   if (!creators.length) throw new Error('크리에이터가 없습니다.');
-  const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
-  const tabId = tab.id;
-  const results = [];
+  let tabId = null;
   const captures = new Map();
   try {
-    for (let i = 0; i < creators.length; i++) {
-      const c = creators[i];
-      if (i > 0) await sleep(rand(3000, 6000));
-      progress({ stage: 'creator', index: i, total: creators.length, creatorId: c.creatorId, message: `[${i + 1}/${creators.length}] ${c.creatorId}` });
-      try {
-        const r = await crawlCreator(tabId, c, payload, progress);
-        results.push({ platform: c.platform, creatorId: c.creatorId, status: 'ok', ...r });
-      } catch (e) {
-        results.push({ platform: c.platform, creatorId: c.creatorId, status: 'error', error: String(e && e.message || e), rows: [] });
-      }
-      try {
-        for (const cap of (await run(tabId, getCaptures)) || []) {
-          const key = cap.method + ' ' + cap.url.split('?')[0];
-          if (!captures.has(key)) captures.set(key, cap);
-        }
-      } catch (_) {}
-    }
+    const r = await Guard.runTargets({
+      platform: 'softc',
+      jobName: '라이브 지표',
+      targets: creators,
+      force: !!payload.force,
+      progress,
+      keyOf: (c) => `${c.platform}:${c.creatorId}:${payload.startDate}:${payload.endDate}:${(payload.categories || []).join(',')}`,
+      failResult: (c, msg) => ({ platform: c.platform, creatorId: c.creatorId, status: 'error', error: msg, rows: [] }),
+      worker: async (c) => {
+        if (!tabId) tabId = (await chrome.tabs.create({ url: 'about:blank', active: false })).id;
+        const res = await crawlCreator(tabId, c, payload, progress);
+        try {
+          for (const cap of (await run(tabId, getCaptures)) || []) {
+            const key = cap.method + ' ' + cap.url.split('?')[0];
+            if (!captures.has(key)) captures.set(key, cap);
+          }
+        } catch (_) {}
+        return { platform: c.platform, creatorId: c.creatorId, status: 'ok', ...res };
+      },
+    });
+    return { results: r.results, apiCaptures: [...captures.values()], notice: r.notice };
   } finally {
-    if (!payload.keepTab) chrome.tabs.remove(tabId).catch(() => {});
+    if (tabId && !payload.keepTab) chrome.tabs.remove(tabId).catch(() => {});
   }
-  return { results, apiCaptures: [...captures.values()] };
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -332,7 +345,12 @@ chrome.runtime.onConnect.addListener((port) => {
     try {
       const progress = (p) => send({ type: 'progress', data: p });
       const social = self.SOCIAL_HANDLERS || {};
-      if (msg.action === 'crawlStreams') {
+      if (msg.action === 'guardStatus') {
+        send({ type: 'result', data: await Guard.status() });
+      } else if (msg.action === 'guardReset') {
+        await Guard.reset((msg.payload || {}).platform);
+        send({ type: 'result', data: await Guard.status() });
+      } else if (msg.action === 'crawlStreams') {
         send({ type: 'result', data: await crawlStreams(msg.payload || {}, progress) });
       } else if (social[msg.action]) {
         send({ type: 'result', data: await social[msg.action](msg.payload || {}, progress) });
@@ -348,4 +366,4 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 // Instagram / TikTok 수집 (social.js)
-importScripts('social.js');
+importScripts('guard.js', 'social.js');
