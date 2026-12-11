@@ -6,17 +6,27 @@
   const CAP = (window.__SOCIAL_CAPTURES__ = []);
   const MAX = 60;
   const PATTERNS = [
-    /\/api\/post\/item_list/i,          // TikTok 프로필 영상 목록
+    /\/item_list/i,                     // TikTok 프로필 영상 목록 (/api/post/item_list, /api/creator/item_list)
     /\/graphql\/query/i,                // Instagram GraphQL
     /\/api\/graphql/i,
     /\/api\/v1\/clips\//i,              // Instagram 릴스
     /\/api\/v1\/feed\/user\//i,
   ];
   const match = (url) => !!url && PATTERNS.some((p) => p.test(url));
-  const push = (url, body) => {
+  const bodyText = (b) => {
+    try {
+      if (!b) return '';
+      if (typeof b === 'string') return b.slice(0, 4000);
+      if (b instanceof URLSearchParams) return b.toString().slice(0, 4000);
+      if (b instanceof FormData) return [...b.entries()].map(([k, v]) => `${k}=${typeof v === 'string' ? v : ''}`).join('&').slice(0, 4000);
+    } catch (_) {}
+    return '';
+  };
+  // reqBody: 요청 본문 (Instagram 최신 doc_id 를 알아내는 데 사용)
+  const push = (url, body, reqBody) => {
     if (!body || body.length > 5_000_000) return;
     if (CAP.length >= MAX) CAP.shift();
-    CAP.push({ url, body, at: Date.now() });
+    CAP.push({ url, body, reqBody: reqBody || '', at: Date.now() });
   };
 
   const origFetch = window.fetch;
@@ -25,7 +35,8 @@
     try {
       const req = args[0];
       const url = typeof req === 'string' ? req : (req && req.url) || String(req);
-      if (match(url)) res.clone().text().then((b) => push(url, b)).catch(() => {});
+      const rb = bodyText((args[1] && args[1].body) || '');
+      if (match(url)) res.clone().text().then((b) => push(url, b, rb)).catch(() => {});
     } catch (_) {}
     return res;
   };
@@ -38,10 +49,11 @@
   };
   XMLHttpRequest.prototype.send = function (...args) {
     if (match(String(this.__socialUrl || ''))) {
+      const rb = bodyText(args[0]);
       this.addEventListener('load', () => {
         try {
-          if (this.responseType === '' || this.responseType === 'text') push(String(this.__socialUrl), this.responseText);
-          else if (this.responseType === 'json') push(String(this.__socialUrl), JSON.stringify(this.response));
+          if (this.responseType === '' || this.responseType === 'text') push(String(this.__socialUrl), this.responseText, rb);
+          else if (this.responseType === 'json') push(String(this.__socialUrl), JSON.stringify(this.response), rb);
         } catch (_) {}
       });
     }

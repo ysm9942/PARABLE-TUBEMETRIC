@@ -70,6 +70,7 @@ import { getChannelInfo, fetchChannelStats, fetchVideosByIds, AnalysisPeriod, an
 import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator, CreatorAffiliation } from './types';
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
+import { loadIgGraphConfig, saveIgGraphConfig, fetchReelsViaGraph, IgGraphConfig } from './services/instagramGraphService';
 import { checkSoftcExtension, fetchSoftcStreamsViaExtension, fetchInstagramViaExtension, fetchTikTokViaExtension, extSupportsSocial, extVersionAtLeast, fetchOverlapViaExtension, getGuardStatus, resetGuard, GuardStatus, GuardPlatform, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
 import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators, subscribeCreatorStats, CreatorStat, normalizeCreator } from './services/firebaseService';
@@ -106,6 +107,9 @@ const App: React.FC = () => {
   const [liveApiCaptures, setLiveApiCaptures] = useState<SoftcApiCapture[]>([]);
   // Instagram / TikTok 도 확장(0.2.0+)으로 수집 (테스트)
   const [igProgressMsg, setIgProgressMsg] = useState<string>('');
+  // Instagram 공식 Graph API (선택) — 설정돼 있으면 1순위
+  const [igGraphCfg, setIgGraphCfg] = useState<IgGraphConfig | null>(() => loadIgGraphConfig());
+  const [igGraphDraft, setIgGraphDraft] = useState<IgGraphConfig>(() => loadIgGraphConfig() || { token: '', igUserId: '' });
   const [tkProgressMsg, setTkProgressMsg] = useState<string>('');
   const socialExtReady = extSupportsSocial(softcExtVersion);
   // 차단 방지 상태 (확장 v0.5.0+): 쿨다운·하루 한도
@@ -761,13 +765,34 @@ const App: React.FC = () => {
       return;
     }
 
-    // ── 1순위: 크롬 확장(테스트) — 내 크롬의 로그인 세션으로 수집 ──
-    if (socialExtReady) {
+    // ── 1순위: 공식 Graph API(설정 시) → 2순위: 크롬 확장 ──
+    if (igGraphCfg || socialExtReady) {
       setIgJobStatus('submitting');
       setIgProgressMsg('');
       try {
         setIgNotice('');
-        const { results, notice } = await fetchInstagramViaExtension(igList, igAmount, p => { if (p.message) setIgProgressMsg(p.message); });
+        const graphDone: InstagramUserResult[] = [];
+        let rest = igList;
+        if (igGraphCfg) {
+          const remain: string[] = [];
+          for (const u of igList) {
+            setIgProgressMsg(`@${u} 공식 API로 조회 중`);
+            try { graphDone.push(await fetchReelsViaGraph(igGraphCfg, u.replace(/^@/, ''), igAmount)); }
+            catch (e: any) { remain.push(u); addSystemLog('warn', 'analysis', `Instagram 공식 API 실패 → 확장으로 전환: @${u} (${e?.message})`, { location: 'Instagram 릴스 분석' }); }
+          }
+          rest = remain;
+        }
+        let results: InstagramUserResult[] = graphDone;
+        let notice = graphDone.length ? `공식 API ${graphDone.length}명` : '';
+        if (rest.length) {
+          if (!socialExtReady) {
+            results = [...graphDone, ...rest.map(u => ({ username: u, reelCount: 0, avgViews: 0, avgLikes: 0, avgComments: 0, scrapedAt: new Date().toISOString(), reels: [], error: '공식 API로 조회할 수 없는 계정(개인 계정 등)입니다. 크롬 확장을 설치하면 수집할 수 있습니다.' }))];
+          } else {
+            const ext = await fetchInstagramViaExtension(rest, igAmount, p => { if (p.message) setIgProgressMsg(p.message); });
+            results = [...graphDone, ...ext.results];
+            notice = [notice, rest.length && graphDone.length ? `크롬 확장 ${rest.length}명` : '', ext.notice].filter(Boolean).join(' · ');
+          }
+        }
         setIgNotice(notice);
         setIgResults(results);
         const failed = results.filter(r => r.error);
@@ -3633,6 +3658,31 @@ const App: React.FC = () => {
                 </div>
               </div>
 
+              {/* 공식 Graph API (선택) */}
+              <details className="bg-white border border-[#e0e1ef] rounded-xl p-5" open={!!igGraphCfg}>
+                <summary className="cursor-pointer text-xs font-medium text-[#5a5a7a] flex items-center gap-2">
+                  <ShieldCheck size={13} className="text-emerald-600" /> 공식 Instagram API 사용 (선택 · 가장 안전) {igGraphCfg ? <span className="text-emerald-600">· 설정됨</span> : <span className="text-[#a0a0b8]">· 미설정</span>}
+                </summary>
+                <div className="mt-3 space-y-3 text-[12px] text-[#5a5a7a]">
+                  <p>Meta 공식 Business Discovery API로 <b>비즈니스·크리에이터 계정</b>의 릴스 조회수·좋아요·댓글을 가져옵니다. 무료이고 차단 위험이 없습니다. 개인 계정은 조회되지 않아 자동으로 크롬 확장으로 넘어갑니다.</p>
+                  <ol className="list-decimal ml-5 space-y-1">
+                    <li>내 Instagram 계정을 <b>프로페셔널(비즈니스/크리에이터) 계정</b>으로 전환하고 Facebook 페이지와 연결합니다.</li>
+                    <li><a className="text-violet-600 underline" href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer">Meta for Developers</a>에서 앱을 만들고 Instagram Graph API(Facebook 로그인 방식)를 추가합니다.</li>
+                    <li><a className="text-violet-600 underline" href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noreferrer">Graph API 탐색기</a>에서 <code>instagram_basic</code>, <code>pages_show_list</code>, <code>business_management</code> 권한으로 사용자 토큰을 발급하고, 장기 토큰(60일)으로 교환합니다.</li>
+                    <li>탐색기에서 <code>me/accounts?fields=instagram_business_account</code> 를 실행해 나온 <b>Instagram 비즈니스 계정 ID</b>(숫자)를 아래에 넣습니다.</li>
+                  </ol>
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    <input value={igGraphDraft.igUserId} onChange={e => setIgGraphDraft(d => ({ ...d, igUserId: e.target.value }))} placeholder="Instagram 비즈니스 계정 ID (예: 1784...)" className="bg-[#f7f7fc] border border-[#ececf6] rounded-lg px-3 py-2 text-[12px]" />
+                    <input type="password" value={igGraphDraft.token} onChange={e => setIgGraphDraft(d => ({ ...d, token: e.target.value }))} placeholder="액세스 토큰" className="bg-[#f7f7fc] border border-[#ececf6] rounded-lg px-3 py-2 text-[12px]" />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button onClick={() => { saveIgGraphConfig(igGraphDraft); setIgGraphCfg(loadIgGraphConfig()); }} className="px-3 py-1.5 bg-violet-600 hover:bg-violet-700 text-white rounded-lg text-[12px]">저장</button>
+                    {igGraphCfg && <button onClick={() => { saveIgGraphConfig(null); setIgGraphCfg(null); setIgGraphDraft({ token: '', igUserId: '' }); }} className="px-3 py-1.5 bg-[#f0f0f8] text-[#5a5a7a] rounded-lg text-[12px]">삭제</button>}
+                    <span className="text-[11px] text-[#a0a0b8]">토큰은 이 브라우저에만 저장됩니다.</span>
+                  </div>
+                </div>
+              </details>
+
               <div className="grid grid-cols-1 xl:grid-cols-5 gap-5">
                 {/* Left: list input */}
                 <div className="xl:col-span-3 bg-white rounded-xl border border-[#e4e5f0] shadow-sm p-5 space-y-4">
@@ -3717,13 +3767,13 @@ const App: React.FC = () => {
                   <div className="mt-auto">
                     <button
                       onClick={handleIgRequest}
-                      disabled={igJobStatus === 'submitting' || igJobStatus === 'pending' || !socialExtReady}
+                      disabled={igJobStatus === 'submitting' || igJobStatus === 'pending' || (!socialExtReady && !igGraphCfg)}
                       className="w-full bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white py-3.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2.5 transition-all active:scale-95"
                     >
                       {(igJobStatus === 'submitting' || igJobStatus === 'pending')
                         ? <Loader2 className="animate-spin" size={16} />
                         : <Instagram size={16} />}
-                      {socialExtReady ? '릴스 수집' : '크롬 확장 필요'}
+                      {(socialExtReady || igGraphCfg) ? '릴스 수집' : '크롬 확장 필요'}
                     </button>
                   </div>
                 </div>

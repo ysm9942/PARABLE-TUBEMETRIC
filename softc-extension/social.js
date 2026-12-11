@@ -59,65 +59,112 @@ function igPageState() {
   return { path, loginWall, notFound, challenge, links: document.querySelectorAll("a[href*='/reel/']").length };
 }
 
-// 1순위: Instagram 웹이 쓰는 내부 API 를 같은 출처에서 호출 (로그인 쿠키 자동 포함)
+// 1순위: Instagram 웹이 지금 쓰는 내부 API 를 같은 출처에서 호출 (로그인 쿠키 자동 포함)
+//   ① GraphQL clips 커넥션 (doc_id 27234427476213202, xdt_api__v1__clips__user__connection_v2)
+//      — 2026년 7월 instaloader 가 조회수(play_count) 수집용으로 채택한 최신 경로
+//   ② REST /api/v1/clips/user/ — ①이 바뀌었을 때의 대안
+//   doc_id 는 Instagram 이 수시로 바꾸므로, 페이지가 실제로 보낸 요청에서 최신 doc_id 를 먼저 찾아 쓴다.
 async function igFetchViaApi(username, amount) {
   const APP_ID = '936619743392459';
+  const CLIPS_DOC_ID = '27234427476213202';
   const csrf = (document.cookie.match(/(?:^|; )csrftoken=([^;]+)/) || [])[1] || '';
-  const H = { 'x-ig-app-id': APP_ID, 'x-requested-with': 'XMLHttpRequest', 'x-csrftoken': csrf };
-  const out = { ok: false, reels: [], step: '' };
-  try {
-    out.step = 'profile';
-    const pr = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, { headers: H, credentials: 'include' });
-    if (!pr.ok) {
-      out.status = pr.status;
-      out.error = `profile ${pr.status}`;
-      try { out.message = ((await pr.json()) || {}).message || ''; } catch (_) {}
-      return out;
-    }
-    const pj = await pr.json();
-    const user = pj && pj.data && pj.data.user;
-    if (!user || !user.id) { out.error = 'no user id'; return out; }
-    out.userId = user.id;
+  const H = { 'x-ig-app-id': APP_ID, 'x-requested-with': 'XMLHttpRequest', 'x-csrftoken': csrf, 'x-asbd-id': '129477' };
+  const out = { ok: false, reels: [], step: '', tried: [] };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const mapMedia = (m) => ({
+    media_pk: String(m.pk || m.id || ''),
+    code: m.code,
+    caption_text: (m.caption && m.caption.text) || '',
+    taken_at: m.taken_at ? new Date(m.taken_at * 1000).toISOString() : '',
+    like_count: m.like_count || 0,
+    comment_count: m.comment_count || 0,
+    view_count: m.play_count || m.ig_play_count || m.view_count || m.video_view_count || 0,
+    thumbnail_url: (m.image_versions2 && m.image_versions2.candidates && m.image_versions2.candidates[0] && m.image_versions2.candidates[0].url) || '',
+  });
+  const fail = async (res, step) => {
+    out.status = res.status;
+    out.error = `${step} ${res.status}`;
+    try { out.message = ((await res.json()) || {}).message || ''; } catch (_) {}
+  };
 
-    out.step = 'clips';
-    let maxId = '';
-    for (let page = 0; page < 10 && out.reels.length < amount; page++) {
-      const body = new URLSearchParams({ target_user_id: user.id, page_size: '12', include_feed_video: 'true' });
-      if (maxId) body.set('max_id', maxId);
-      const r = await fetch('/api/v1/clips/user/', {
-        method: 'POST', credentials: 'include',
-        headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' },
-        body,
-      });
-      if (!r.ok) {
-        out.status = r.status;
-        out.error = `clips ${r.status}`;
-        try { out.message = ((await r.json()) || {}).message || ''; } catch (_) {}
-        break;
+  try {
+    // ── 사용자 ID ──
+    out.step = 'profile';
+    let userId = '';
+    const pr = await fetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, { headers: H, credentials: 'include' });
+    if (pr.ok) {
+      const pj = await pr.json();
+      userId = (pj && pj.data && pj.data.user && pj.data.user.id) || '';
+    } else if ([401, 403, 429].includes(pr.status)) { await fail(pr, 'profile'); return out; }
+    else if (pr.status === 404) { out.status = 404; out.error = 'profile 404'; return out; }
+    if (!userId) {
+      // 대안: 프로필 HTML 안의 사용자 ID
+      const html = document.documentElement.innerHTML;
+      const m = html.match(/"profile_id":"(\d+)"/) || html.match(/"user_id":"(\d+)"/) || html.match(/profilePage_(\d+)/) || html.match(/"target_id":"(\d+)"/);
+      userId = m ? m[1] : '';
+    }
+    if (!userId) { out.error = 'no user id'; return out; }
+    out.userId = userId;
+
+    // ── ① GraphQL clips 커넥션 ──
+    out.step = 'graphql';
+    out.tried.push('graphql');
+    // 페이지가 보낸 최신 doc_id 가 있으면 그걸 사용
+    let docId = CLIPS_DOC_ID;
+    for (const c of (window.__SOCIAL_CAPTURES__ || [])) {
+      if (c.reqBody && /clips__user__connection|PolarisProfileReelsTab/i.test(c.reqBody + c.body.slice(0, 300))) {
+        const m = String(c.reqBody).match(/doc_id=(\d+)/);
+        if (m) { docId = m[1]; break; }
       }
+    }
+    let after = null;
+    for (let page = 0; page < 10 && out.reels.length < amount; page++) {
+      const variables = { data: { include_feed_video: true, page_size: 12, target_user_id: String(userId) } };
+      if (after) Object.assign(variables, { after, first: 12, before: null, last: null });
+      const body = new URLSearchParams({ doc_id: docId, variables: JSON.stringify(variables), server_timestamps: 'true' });
+      const r = await fetch('/graphql/query', { method: 'POST', credentials: 'include', headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' }, body });
+      if (!r.ok) { await fail(r, 'graphql'); break; }
+      let j;
+      try { j = await r.json(); } catch (_) { out.error = 'graphql JSON 아님'; break; }
+      const conn = j && j.data && j.data.xdt_api__v1__clips__user__connection_v2;
+      if (!conn) { out.error = `graphql 응답 형식 변경 ${(j && j.errors && j.errors[0] && j.errors[0].message) || ''}`; out.message = (j && j.message) || ''; break; }
+      for (const e of conn.edges || []) {
+        const m = e && e.node && (e.node.media || e.node);
+        if (m && m.code) out.reels.push(mapMedia(m));
+        if (out.reels.length >= amount) break;
+      }
+      const pi = conn.page_info || {};
+      if (!pi.has_next_page || !pi.end_cursor) break;
+      after = pi.end_cursor;
+      await wait(2000 + Math.random() * 1500); // 차단 방지: 페이지 간 2~3.5초
+    }
+    if (out.reels.length) { out.ok = true; out.method = 'graphql'; return out; }
+    if ([401, 403, 429].includes(out.status)) return out; // 차단 신호면 다른 경로 시도하지 않음
+
+    // ── ② REST clips ──
+    out.step = 'clips';
+    out.tried.push('rest');
+    out.status = undefined;
+    let maxId = '';
+    await wait(1500 + Math.random() * 1000);
+    for (let page = 0; page < 10 && out.reels.length < amount; page++) {
+      const body = new URLSearchParams({ target_user_id: userId, page_size: '12', include_feed_video: 'true' });
+      if (maxId) body.set('max_id', maxId);
+      const r = await fetch('/api/v1/clips/user/', { method: 'POST', credentials: 'include', headers: { ...H, 'content-type': 'application/x-www-form-urlencoded' }, body });
+      if (!r.ok) { await fail(r, 'clips'); break; }
       const j = await r.json();
       if (j && j.status === 'fail') { out.status = 400; out.message = j.message || ''; out.error = `clips fail ${j.message || ''}`; break; }
       for (const it of j.items || []) {
         const m = it.media || it;
-        if (!m || !m.code) continue;
-        out.reels.push({
-          media_pk: String(m.pk || m.id || ''),
-          code: m.code,
-          caption_text: (m.caption && m.caption.text) || '',
-          taken_at: m.taken_at ? new Date(m.taken_at * 1000).toISOString() : '',
-          like_count: m.like_count || 0,
-          comment_count: m.comment_count || 0,
-          view_count: m.play_count || m.ig_play_count || m.view_count || m.video_view_count || 0,
-          thumbnail_url: (m.image_versions2 && m.image_versions2.candidates && m.image_versions2.candidates[0] && m.image_versions2.candidates[0].url) || '',
-        });
+        if (m && m.code) out.reels.push(mapMedia(m));
         if (out.reels.length >= amount) break;
       }
       const pi = j.paging_info || {};
       if (!pi.more_available || !pi.max_id) break;
       maxId = pi.max_id;
-      await new Promise((res) => setTimeout(res, 2000 + Math.random() * 1500)); // 차단 방지: 페이지 간 2~3.5초
+      await wait(2000 + Math.random() * 1500);
     }
-    out.ok = out.reels.length > 0;
+    if (out.reels.length) { out.ok = true; out.method = 'rest'; }
   } catch (e) {
     out.error = String(e && e.message || e);
   }
@@ -237,7 +284,7 @@ async function crawlInstagramUser(w, username, amount, progress) {
   // 1순위: 내부 API
   progress({ stage: 'api', target: username, message: `@${username} 내부 API로 수집 중` });
   const api = await run(w.tabId, igFetchViaApi, [username, amount]).catch((e) => ({ ok: false, error: String(e) }));
-  if (api && api.ok) return { reels: api.reels, method: 'api' };
+  if (api && api.ok) return { reels: api.reels, method: api.method || 'api' };
   // 차단 신호면 다른 방식으로 넘어가지 않고 즉시 중단 (요청을 더 보내면 밴 위험이 커짐)
   const igMsg = String((api && api.message) || '');
   if (api && (api.status === 429 || api.status === 401 || api.status === 403 ||
@@ -314,7 +361,7 @@ function tkExtractFromCaptures() {
   const seen = new Set();
   let hasMore = true;
   for (const c of caps) {
-    if (!/\/api\/post\/item_list/i.test(c.url)) continue;
+    if (!/\/item_list/i.test(c.url)) continue;
     let j;
     try { j = JSON.parse(c.body); } catch (_) { continue; }
     if (typeof j.hasMore === 'boolean') hasMore = j.hasMore;
@@ -354,7 +401,13 @@ async function tkFetchViaPage(username, amount) {
     try {
       const j = JSON.parse(m[1]);
       const ud = j.__DEFAULT_SCOPE__ && j.__DEFAULT_SCOPE__['webapp.user-detail'];
-      return (ud && ud.userInfo && ud.userInfo.user && ud.userInfo.user.secUid) || '';
+      const info = (ud && ud.userInfo) || {};
+      // 프로필 통계 (팔로워·좋아요·영상 수)도 같이 보관
+      if (info.stats || info.statsV2) {
+        const st = info.statsV2 || info.stats;
+        out.profile = { followerCount: Number(st.followerCount) || 0, heartCount: Number(st.heartCount || st.heart) || 0, videoCount: Number(st.videoCount) || 0 };
+      }
+      return (info.user && info.user.secUid) || '';
     } catch (_) { return ''; }
   };
   try {
@@ -364,7 +417,7 @@ async function tkFetchViaPage(username, amount) {
 
     // 페이지가 이미 보낸 요청이 있으면 그 파라미터를 재사용 (서명값만 빼고)
     const caps = window.__SOCIAL_CAPTURES__ || [];
-    const first = caps.find((c) => /\/api\/post\/item_list/.test(c.url));
+    const first = caps.find((c) => /\/api\/(post|creator)\/item_list/.test(c.url));
     let base;
     if (first) {
       base = new URL(first.url, location.href);
@@ -477,7 +530,7 @@ async function crawlTikTokUser(w, username, amount, progress) {
   if (api && api.blocked && !(api.items && api.items.length)) throw new Guard.BlockedError('tiktok', `TikTok ${api.blocked}`);
   if (api && api.ok) {
     const list = api.items.filter((v) => !v.pinned).slice(0, amount).map(({ pinned, ...v }) => v);
-    if (list.length) return { videos: list, method: 'page-api' };
+    if (list.length) return { videos: list, method: 'page-api', profile: api.profile };
   }
 
   // 2순위: 페이지가 처음 로딩 때 받은 목록 응답
@@ -523,9 +576,9 @@ async function crawlTikTok(payload, progress) {
           await navigate(w, 'https://www.tiktok.com/'); // 메인에서 쿠키(msToken 등) 확보
           await sleep(rand(2000, 3000));
         }
-        const { videos, method } = await crawlTikTokUser(w, u, amount, progress);
+        const { videos, method, profile } = await crawlTikTokUser(w, u, amount, progress);
         const avgViews = videos.length ? Math.round(videos.reduce((a, v) => a + v.viewCount, 0) / videos.length) : 0;
-        return { username: u, videoCount: videos.length, videos, avgViews, status: videos.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString(), method };
+        return { username: u, videoCount: videos.length, videos, avgViews, status: videos.length ? 'completed' : 'empty', scrapedAt: new Date().toISOString(), method, ...(profile ? { followerCount: profile.followerCount, totalLikes: profile.heartCount, totalVideos: profile.videoCount } : {}) };
       },
     });
   } finally {
