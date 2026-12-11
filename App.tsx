@@ -3594,7 +3594,7 @@ const App: React.FC = () => {
                 <p className="text-xs font-medium text-[#5a5a7a] flex items-center gap-2"><Activity size={13} className="text-violet-600" /> 작동 방식</p>
                 <div className="space-y-1.5 text-xs text-[#5a5a7a]">
                   <p>① 크롬에서 instagram.com 에 로그인해 둡니다.</p>
-                  <p>② 아래에서 계정을 입력하고 <strong className="text-[#5a5a7a]">릴스 수집</strong>을 클릭하면 작은 크롬 창이 열려 수집하고 자동으로 닫힙니다.</p>
+                  <p>② 아래에서 계정을 입력하고 <strong className="text-[#5a5a7a]">릴스 수집</strong>을 클릭하면 백그라운드 탭에서 조용히 수집하고 자동으로 닫힙니다. (로그인이 필요할 때만 탭이 앞으로 뜹니다)</p>
                   <p>③ 완료 시 결과가 바로 아래 패널에 표시됩니다.</p>
                 </div>
               </div>
@@ -3802,7 +3802,7 @@ const App: React.FC = () => {
                 <p className="text-xs font-medium text-[#5a5a7a] flex items-center gap-2"><Activity size={13} className="text-cyan-500" /> 작동 방식</p>
                 <div className="space-y-1.5 text-xs text-[#5a5a7a]">
                   <p>① 아래에서 TikTok 계정을 입력하고 <strong className="text-[#5a5a7a]">수집 시작</strong>을 클릭합니다.</p>
-                  <p>② 작은 크롬 창이 열려 TikTok 이 스스로 받는 영상 목록 데이터를 읽고, 끝나면 자동으로 닫힙니다.</p>
+                  <p>② 백그라운드 탭에서 TikTok 영상 목록 데이터를 읽고, 끝나면 자동으로 닫힙니다. (보안 퍼즐이 뜰 때만 탭이 앞으로 뜹니다)</p>
                   <p>③ 고정됨(Pinned) 영상은 제외하고 평균 조회수를 계산합니다.</p>
                 </div>
               </div>

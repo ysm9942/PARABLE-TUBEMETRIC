@@ -4,19 +4,25 @@
 // - 사용자의 실제 크롬(이미 로그인된 세션)에서 사이트를 연다. undetected_chromedriver 불필요.
 // - 1순위: 사이트 자체가 호출하는 API 응답(hook_social.js 가 기록)이나, 같은 출처 fetch 로 받은 JSON.
 // - 2순위: 기존 Python 스크래퍼와 같은 DOM 파싱.
-// - 수집 창은 별도 창으로 열고(포커스 X), 진행이 막히면 앞으로 띄운다.
-//   (숨겨진 탭은 무한 스크롤이 동작하지 않을 수 있기 때문)
+// - 라이브 지표처럼 백그라운드 탭에서 조용히 수집한다. 스크롤에 의존하지 않도록
+//   Instagram 은 내부 API, TikTok 은 페이지 안에서 영상 목록 API 를 직접 호출한다.
+// - 로그인 화면·보안 퍼즐처럼 사람이 직접 해야 할 때, 또는 최후 수단(화면 파싱)일 때만 탭을 앞으로 띄운다.
 
 /* global sleep, rand, run, waitTabComplete */
 
 async function openWorkWindow(url) {
-  const win = await chrome.windows.create({ url, focused: false, type: 'normal', width: 1280, height: 900 });
-  return { windowId: win.id, tabId: win.tabs[0].id };
+  // 별도 창 대신 현재 창의 백그라운드 탭 (화면에 아무것도 뜨지 않음)
+  const tab = await chrome.tabs.create({ url, active: false });
+  return { windowId: tab.windowId, tabId: tab.id };
+}
+
+async function closeWork(w) {
+  try { await chrome.tabs.remove(w.tabId); } catch (_) {}
 }
 
 async function surfaceWindow(w) {
   try {
-    await chrome.windows.update(w.windowId, { focused: true, state: 'normal' });
+    await chrome.windows.update(w.windowId, { focused: true });
     await chrome.tabs.update(w.tabId, { active: true });
   } catch (_) {}
 }
@@ -202,7 +208,7 @@ async function crawlInstagramUser(w, username, amount, progress) {
   let st = await run(w.tabId, igPageState).catch(() => null);
   if (st && (st.loginWall || st.challenge)) {
     await surfaceWindow(w);
-    progress({ stage: 'login', target: username, message: 'Instagram 로그인이 필요합니다. 열린 창에서 로그인해 주세요. (최대 2분 대기)' });
+    progress({ stage: 'login', target: username, message: 'Instagram 로그인이 필요해서 탭을 앞으로 띄웠습니다. 로그인해 주세요. (최대 2분 대기)' });
     const start = Date.now();
     while (Date.now() - start < 120000) {
       await sleep(3000);
@@ -223,17 +229,17 @@ async function crawlInstagramUser(w, username, amount, progress) {
   // 2순위: 페이지가 받은 응답
   progress({ stage: 'captures', target: username, message: `@${username} API 실패(${(api && api.error) || '?'}), 페이지 응답에서 추출 중` });
   let caps = [];
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 4; i++) {
     caps = (await run(w.tabId, igExtractFromCaptures).catch(() => [])) || [];
     if (caps.length >= amount) break;
     await run(w.tabId, scrollDown, [2200]).catch(() => {});
     await sleep(rand(1500, 2200));
-    if (i === 3 && caps.length === 0) await surfaceWindow(w);
   }
   if (caps.length) return { reels: caps.slice(0, amount), method: 'captures' };
 
   // 3순위: DOM
-  progress({ stage: 'dom', target: username, message: `@${username} 화면 파싱으로 수집 중 (릴스마다 메타 정보 조회)` });
+  // 최후 수단: 화면 파싱은 무한 스크롤이 필요해서 백그라운드 탭에선 멈출 수 있으므로 이때만 탭을 앞으로 띄운다
+  progress({ stage: 'dom', target: username, message: `@${username} API가 막혀 화면 파싱으로 수집합니다 (이 경우만 탭이 앞으로 뜹니다)` });
   await surfaceWindow(w);
   const dom = (await run(w.tabId, igFetchViaDom, [username, amount])) || [];
   return { reels: dom, method: 'dom' };
@@ -262,7 +268,7 @@ async function crawlInstagram(payload, progress) {
       }
     }
   } finally {
-    if (!payload.keepWindow) chrome.windows.remove(w.windowId).catch(() => {});
+    if (!payload.keepWindow) await closeWork(w);
   }
   return { results };
 }
@@ -316,6 +322,80 @@ function tkExtractFromCaptures() {
   return { items: out, hasMore };
 }
 
+// 1순위: 페이지 안에서 영상 목록 API 를 직접 호출 (스크롤 불필요 → 백그라운드 탭에서 동작)
+// TikTok 웹 SDK 가 페이지의 fetch 를 감싸 서명(X-Bogus 등)을 붙이므로 같은 출처 fetch 로 호출한다.
+async function tkFetchViaPage(username, amount) {
+  const out = { ok: false, items: [], error: '' };
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const secUidFrom = (html) => {
+    const m = html.match(/<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!m) return '';
+    try {
+      const j = JSON.parse(m[1]);
+      const ud = j.__DEFAULT_SCOPE__ && j.__DEFAULT_SCOPE__['webapp.user-detail'];
+      return (ud && ud.userInfo && ud.userInfo.user && ud.userInfo.user.secUid) || '';
+    } catch (_) { return ''; }
+  };
+  try {
+    let secUid = secUidFrom(document.documentElement.outerHTML);
+    if (!secUid) secUid = secUidFrom(await (await fetch(`/@${encodeURIComponent(username)}`, { credentials: 'include' })).text());
+    if (!secUid) { out.error = 'secUid 없음'; return out; }
+
+    // 페이지가 이미 보낸 요청이 있으면 그 파라미터를 재사용 (서명값만 빼고)
+    const caps = window.__SOCIAL_CAPTURES__ || [];
+    const first = caps.find((c) => /\/api\/post\/item_list/.test(c.url));
+    let base;
+    if (first) {
+      base = new URL(first.url, location.href);
+      ['X-Bogus', 'X-Gnarly', '_signature'].forEach((k) => base.searchParams.delete(k));
+    } else {
+      base = new URL('/api/post/item_list/', location.origin);
+      const p = { aid: '1988', app_name: 'tiktok_web', device_platform: 'web_pc', channel: 'tiktok_web', coverFormat: '2', post_item_list_request_type: '0' };
+      for (const k in p) base.searchParams.set(k, p[k]);
+    }
+    base.searchParams.set('secUid', secUid);
+    base.searchParams.set('count', '35');
+
+    let cursor = '0';
+    const seen = new Set();
+    for (let page = 0; page < 10 && out.items.length < amount + 5; page++) {
+      base.searchParams.set('cursor', cursor);
+      const r = await fetch(base.toString(), { credentials: 'include' });
+      const text = await r.text();
+      if (!text) { out.error = '빈 응답'; break; }
+      let j;
+      try { j = JSON.parse(text); } catch (_) { out.error = 'JSON 아님'; break; }
+      for (const it of j.itemList || []) {
+        if (!it || !it.id || seen.has(it.id)) continue;
+        seen.add(it.id);
+        const s = it.stats || {};
+        const s2 = it.statsV2 || {};
+        const num = (a, b) => Number(a != null ? a : b != null ? b : 0) || 0;
+        const author = (it.author && it.author.uniqueId) || username;
+        out.items.push({
+          id: String(it.id),
+          url: `https://www.tiktok.com/@${author}/${it.imagePost ? 'photo' : 'video'}/${it.id}`,
+          title: it.desc || '',
+          viewCount: num(s.playCount, s2.playCount),
+          likeCount: num(s.diggCount, s2.diggCount),
+          commentCount: num(s.commentCount, s2.commentCount),
+          duration: (it.video && it.video.duration) || 0,
+          uploadDate: it.createTime ? new Date(it.createTime * 1000).toISOString().slice(0, 10).replace(/-/g, '') : '',
+          thumbnail: (it.video && (it.video.cover || it.video.originCover)) || '',
+          pinned: !!it.isPinnedItem,
+        });
+      }
+      if (!j.hasMore || !j.cursor || String(j.cursor) === cursor) break;
+      cursor = String(j.cursor);
+      await sleepMs(800 + Math.random() * 700);
+    }
+    out.ok = out.items.length > 0;
+  } catch (e) {
+    out.error = String(e && e.message || e);
+  }
+  return out;
+}
+
 // DOM 폴백 (tiktok_scraper.py 의 _fetch_via_browser 와 동일: 조회수만)
 function tkExtractFromDom() {
   const parseNum = (t) => {
@@ -345,45 +425,52 @@ function tkExtractFromDom() {
 
 async function crawlTikTokUser(w, username, amount, progress) {
   progress({ stage: 'open', target: username, message: `@${username} 프로필 여는 중` });
-  await run(w.tabId, clearSocialCaptures).catch(() => {});
   await navigate(w, `https://www.tiktok.com/@${encodeURIComponent(username)}`);
   await sleep(rand(2500, 3500));
 
-  let surfaced = false;
-  let collected = [];
-  let stall = 0;
-  let lastCount = -1;
-  const maxRounds = Math.max(10, Math.ceil(amount / 8) + 6);
-  for (let round = 0; round < maxRounds; round++) {
-    const st = await run(w.tabId, tkPageState).catch(() => null);
-    if (st && st.notFound) throw new Error('계정을 찾을 수 없습니다.');
-    if (st && st.captcha) {
-      if (!surfaced) { surfaced = true; await surfaceWindow(w); }
-      progress({ stage: 'captcha', target: username, message: 'TikTok 보안 확인(퍼즐)이 떴습니다. 열린 창에서 직접 풀어 주세요.' });
-      await sleep(4000);
-      continue;
+  // 보안 퍼즐: 사람이 풀어야 하므로 이때만 탭을 앞으로 띄운다
+  let st = await run(w.tabId, tkPageState).catch(() => null);
+  if (st && st.notFound) throw new Error('계정을 찾을 수 없습니다.');
+  if (st && st.captcha) {
+    await surfaceWindow(w);
+    progress({ stage: 'captcha', target: username, message: 'TikTok 보안 퍼즐이 떠서 탭을 앞으로 띄웠습니다. 직접 풀어 주세요. (최대 2분 대기)' });
+    const start = Date.now();
+    while (Date.now() - start < 120000) {
+      await sleep(3000);
+      st = await run(w.tabId, tkPageState).catch(() => null);
+      if (st && !st.captcha) break;
     }
-    const cap = (await run(w.tabId, tkExtractFromCaptures).catch(() => null)) || { items: [], hasMore: true };
-    collected = cap.items.filter((v) => !v.pinned);
-    progress({ stage: 'scroll', target: username, message: `@${username} ${collected.length}개 수집됨` });
-    if (collected.length >= amount || (!cap.hasMore && cap.items.length > 0)) break;
+    if (!st || st.captcha) throw new Error('TikTok 보안 확인을 통과하지 못했습니다.');
+  }
 
-    if (collected.length === lastCount) {
-      stall += 1;
-      if (stall === 2 && !surfaced) { surfaced = true; await surfaceWindow(w); } // 숨겨진 창이면 스크롤 로딩이 멈출 수 있음
-      if (stall >= 4) break;
-    } else stall = 0;
-    lastCount = collected.length;
+  // 1순위: 페이지 안에서 영상 목록 API 직접 호출 (백그라운드에서 동작)
+  progress({ stage: 'api', target: username, message: `@${username} 영상 목록 가져오는 중` });
+  const api = await run(w.tabId, tkFetchViaPage, [username, amount]).catch((e) => ({ ok: false, error: String(e) }));
+  if (api && api.ok) {
+    const list = api.items.filter((v) => !v.pinned).slice(0, amount).map(({ pinned, ...v }) => v);
+    if (list.length) return { videos: list, method: 'page-api' };
+  }
+
+  // 2순위: 페이지가 처음 로딩 때 받은 목록 응답
+  const cap = (await run(w.tabId, tkExtractFromCaptures).catch(() => null)) || { items: [] };
+  let collected = cap.items.filter((v) => !v.pinned);
+  if (collected.length) {
+    progress({ stage: 'captures', target: username, message: `@${username} 첫 화면 데이터로 ${collected.length}개 수집 (직접 호출 실패: ${(api && api.error) || '?'})` });
+    return { videos: collected.slice(0, amount).map(({ pinned, ...v }) => v), method: 'api-response' };
+  }
+
+  // 3순위(최후 수단): 화면 파싱. 스크롤 로딩이 필요해서 이때만 탭을 앞으로 띄운다
+  progress({ stage: 'dom', target: username, message: `@${username} 화면 파싱으로 수집합니다 (이 경우만 탭이 앞으로 뜹니다)` });
+  await surfaceWindow(w);
+  let last = -1;
+  for (let round = 0; round < Math.max(6, Math.ceil(amount / 8) + 3); round++) {
+    collected = ((await run(w.tabId, tkExtractFromDom).catch(() => [])) || []).filter((v) => !v.pinned);
+    if (collected.length >= amount || collected.length === last) break;
+    last = collected.length;
     await run(w.tabId, scrollDown, [1800]).catch(() => {});
     await sleep(rand(1500, 2200));
   }
-
-  let method = 'api-response';
-  if (!collected.length) {
-    method = 'dom';
-    collected = ((await run(w.tabId, tkExtractFromDom).catch(() => [])) || []).filter((v) => !v.pinned);
-  }
-  return { videos: collected.slice(0, amount).map(({ pinned, ...v }) => v), method };
+  return { videos: collected.slice(0, amount).map(({ pinned, ...v }) => v), method: 'dom' };
 }
 
 async function crawlTikTok(payload, progress) {
@@ -408,7 +495,7 @@ async function crawlTikTok(payload, progress) {
       }
     }
   } finally {
-    if (!payload.keepWindow) chrome.windows.remove(w.windowId).catch(() => {});
+    if (!payload.keepWindow) await closeWork(w);
   }
   return { results };
 }
