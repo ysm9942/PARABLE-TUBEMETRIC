@@ -69,6 +69,7 @@ import { getChannelInfo, fetchChannelStats, fetchVideosByIds, AnalysisPeriod, an
 import { ChannelResult, VideoResult, VideoDetail, CommentInfo, AdAnalysisResult, InstagramUserResult, Creator, CreatorAffiliation } from './types';
 import { submitScrapeRequest, checkQueueStatus, getAllChannelResults, submitInstagramRequest, checkInstagramQueueStatus, getAllInstagramResults } from './services/githubResultsService';
 import { isBackendAvailable, scrapeChannel as backendScrapeChannel, scrapeVideos as backendScrapeVideos, detectAds as backendDetectAds, fetchTikTokVideos as backendFetchTikTok, fetchTikTokVideosLocal, TikTokUserResult, fetchLiveStreams, fetchSoftcStreams, fetchInstagramReelsLocal, LiveCreatorResult, fetchOverlapGraph, OverlapGraphResult } from './services/backendApiService';
+import { checkSoftcExtension, fetchSoftcStreamsViaExtension, SoftcApiCapture, SOFTC_EXTENSION_GUIDE_URL, SOFTC_EXTENSION_ZIP_URL } from './services/softcExtensionService';
 import { checkLocalAgent, waitForLocalAgent, checkSoftcAgent, waitForSoftcAgent, checkInstagramAgent, waitForInstagramAgent, checkInstagramAgentTikTokSupport, detectOS, ALL_INSTALLER_URLS, INSTALLER_URLS, LOCAL_AGENT_URL, SOFTC_AGENT_URL, INSTAGRAM_AGENT_URL, SOFTC_INSTALLER_URLS, INSTAGRAM_INSTALLER_URLS } from './services/localAgentService';
 import { addSystemLog, subscribeSystemLogs, SystemLogEntry, isConfigured as isFirebaseConfigured, saveCreator as fbSaveCreator, deleteCreatorById as fbDeleteCreator, subscribeCreators } from './services/firebaseService';
 
@@ -98,6 +99,10 @@ const App: React.FC = () => {
 
   // SoftC 로컬 에이전트 상태 (port 8002)
   const [softcLocalRunning, setSoftcLocalRunning] = useState<boolean>(false);
+  // SoftC 크롬 확장 프로그램 (테스트) — 설치돼 있으면 라이브 지표 수집 1순위
+  const [softcExtVersion, setSoftcExtVersion] = useState<string | null>(null);
+  const [liveProgressMsg, setLiveProgressMsg] = useState<string>('');
+  const [liveApiCaptures, setLiveApiCaptures] = useState<SoftcApiCapture[]>([]);
   const [showSoftcInstallModal, setShowSoftcInstallModal] = useState<boolean>(false);
   const [waitingForSoftcAgent, setWaitingForSoftcAgent] = useState<boolean>(false);
   const [showSoftcGuide, setShowSoftcGuide] = useState<boolean>(false);
@@ -241,6 +246,7 @@ const App: React.FC = () => {
     Promise.all([
       checkLocalAgent().then(ok => { setLocalAgentRunning(ok); if (ok) agents.push('tubemetric-agent:8001'); }),
       checkSoftcAgent().then(ok => { setSoftcLocalRunning(ok); if (ok) agents.push('softc-scraper:8002'); }),
+      checkSoftcExtension().then(v => v ? setSoftcExtVersion(v) : setTimeout(() => checkSoftcExtension().then(setSoftcExtVersion), 1500)),
       checkInstagramAgent().then(ok => { setIgLocalRunning(ok); if (ok) agents.push('instagram-scraper:8003'); }),
       checkInstagramAgentTikTokSupport().then(ok => setTkAgentReady(ok)),
     ]);
@@ -835,12 +841,14 @@ const App: React.FC = () => {
       alert('수집할 크리에이터 ID를 입력하세요.');
       return;
     }
-    if (!isBackendAvailable()) {
+    if (!softcExtVersion && !isBackendAvailable()) {
       alert('라이브 지표 수집은 클라우드 백엔드가 필요합니다.');
       return;
     }
     setLiveJobStatus('submitting');
     setLiveErrorMsg('');
+    setLiveProgressMsg('');
+    setLiveApiCaptures([]);
     try {
       const creators = liveList.map(id => {
         if (id.includes(':')) {
@@ -852,8 +860,16 @@ const App: React.FC = () => {
 
       let results: LiveCreatorResult[];
 
-      // 우선순위: SoftC(8002) > tubemetric-agent(8001) > 에러
-      if (softcLocalRunning) {
+      // 우선순위: SoftC 크롬 확장(테스트) > SoftC(8002) > tubemetric-agent(8001) > 에러
+      if (softcExtVersion) {
+        // 사용자의 실제 크롬에서 수집 → Vercel 보안 검문소를 평소 브라우징처럼 통과
+        const ext = await fetchSoftcStreamsViaExtension(
+          creators, liveStartDate, liveEndDate, [],
+          p => { if (p.message) setLiveProgressMsg(p.message); },
+        );
+        results = ext.results;
+        setLiveApiCaptures(ext.apiCaptures);
+      } else if (softcLocalRunning) {
         // SoftC: headless=False · undetected_chromedriver (bot 감지 우회 최강)
         results = await fetchSoftcStreams(creators, liveStartDate, liveEndDate, [], SOFTC_AGENT_URL);
       } else if (localAgentRunning) {
@@ -2865,7 +2881,22 @@ const App: React.FC = () => {
               </div>
 
               {/* 로컬 에이전트 배너 */}
-              {softcLocalRunning ? (
+              {softcExtVersion ? (
+                /* SoftC 크롬 확장 연결됨 (테스트) — 최우선 */
+                <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
+                  <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
+                  <span className="text-xs text-emerald-600 font-medium">SoftC 크롬 확장 연결됨 (v{softcExtVersion} · 테스트) · 내 크롬에서 직접 수집, undetected_chromedriver 불필요</span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-4 py-2.5 bg-violet-50 border border-violet-200 rounded-xl">
+                  <span className="text-xs text-violet-700">테스트: SoftC 크롬 확장을 설치하면 에이전트 없이 내 크롬에서 바로 수집합니다. 설치 후 이 페이지를 새로고침하세요.</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a href={SOFTC_EXTENSION_ZIP_URL} className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white text-[11px] rounded-lg">확장 다운로드(zip)</a>
+                    <a href={SOFTC_EXTENSION_GUIDE_URL} target="_blank" rel="noreferrer" className="px-2.5 py-1 bg-white border border-violet-200 text-violet-700 text-[11px] rounded-lg">설치 방법</a>
+                  </div>
+                </div>
+              )}
+              {softcExtVersion ? null : softcLocalRunning ? (
                 /* SoftC 연결됨 — 최우선 */
                 <div className="flex items-center gap-2 px-4 py-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl">
                   <span className="w-1.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" />
@@ -3190,7 +3221,7 @@ const App: React.FC = () => {
                       {liveJobStatus === 'done'  && <CheckCircle2 size={13} className="shrink-0" />}
                       {liveJobStatus === 'error' && <AlertCircle size={13} className="shrink-0" />}
                       <span>{{
-                        submitting: softcLocalRunning ? 'softc.one에서 수집 중... (headless=False Chrome)' : 'softc.one에서 수집 중... (Playwright)',
+                        submitting: softcExtVersion ? `softc.one에서 수집 중... (크롬 확장)${liveProgressMsg ? ` · ${liveProgressMsg}` : ''}` : softcLocalRunning ? 'softc.one에서 수집 중... (headless=False Chrome)' : 'softc.one에서 수집 중... (Playwright)',
                         done:       '완료! 아래에서 결과를 확인하세요.',
                         error:      liveErrorMsg ? `오류: ${liveErrorMsg}` : '백엔드 연결 실패 또는 수집 오류',
                         idle:       '',
@@ -3198,10 +3229,36 @@ const App: React.FC = () => {
                     </div>
                   )}
 
+                  {/* 테스트: 확장 프로그램이 탐지한 softc.one 내부 API 호출 목록 (향후 JSON API 직접 호출 전환용) */}
+                  {liveApiCaptures.length > 0 && (
+                    <details className="text-[11px] text-[#5a5a7a] bg-[#f7f7fc] border border-[#ececf6] rounded-xl px-3 py-2">
+                      <summary className="cursor-pointer font-medium">softc.one 내부 API 탐지 결과 ({liveApiCaptures.length}건 · 테스트용)</summary>
+                      <div className="mt-2 space-y-2 max-h-64 overflow-auto">
+                        {liveApiCaptures.map((c, i) => (
+                          <div key={i} className="border-t border-[#ececf6] pt-2">
+                            <div className="font-mono break-all">{c.method} {c.status} {c.url}</div>
+                            <div className="text-[#a0a0b8]">{c.contentType} · {c.size.toLocaleString()} bytes</div>
+                            <pre className="mt-1 whitespace-pre-wrap break-all text-[10px] bg-white border border-[#ececf6] rounded p-1.5 max-h-24 overflow-auto">{c.preview.slice(0, 600)}</pre>
+                          </div>
+                        ))}
+                      </div>
+                      <button
+                        onClick={() => {
+                          const blob = new Blob([JSON.stringify(liveApiCaptures, null, 2)], { type: 'application/json' });
+                          const a = document.createElement('a');
+                          a.href = URL.createObjectURL(blob);
+                          a.download = `softc-api-captures-${Date.now()}.json`;
+                          a.click();
+                        }}
+                        className="mt-2 px-2.5 py-1 bg-white border border-[#ececf6] rounded-lg"
+                      >JSON 저장</button>
+                    </details>
+                  )}
+
                   <div className="mt-auto">
                     <button
                       onClick={handleLiveRequest}
-                      disabled={liveJobStatus === 'submitting' || (!softcLocalRunning && !localAgentRunning)}
+                      disabled={liveJobStatus === 'submitting' || (!softcExtVersion && !softcLocalRunning && !localAgentRunning)}
                       className="w-full bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white py-3.5 rounded-lg font-medium text-sm flex items-center justify-center gap-2.5 transition-all active:scale-95"
                     >
                       {liveJobStatus === 'submitting'

@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "TubeMetric SoftC 수집기 (테스트)",
+  "version": "0.1.0",
+  "description": "사용자의 크롬에서 viewership.softc.one 방송 지표를 수집해 TubeMetric 라이브 지표분석으로 전달합니다.",
+  "permissions": ["tabs", "scripting"],
+  "host_permissions": ["https://viewership.softc.one/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://viewership.softc.one/*"],
+      "js": ["hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://*.vercel.app/*", "http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
